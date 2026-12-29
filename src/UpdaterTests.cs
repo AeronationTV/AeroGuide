@@ -11,7 +11,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.4.2"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.4.3"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -88,12 +88,37 @@ namespace AeroGuide {
    Settings settings=new Settings();
    Expect(settings.WidgetShortcut==EdgeWidgetShortcut.Default&&!settings.WidgetShortcutConfirmed,"iCUE shortcut requires explicit first-use confirmation");
    EdgeWidgetShortcut.Chord chord;
-   Expect(EdgeWidgetShortcut.TryParse(EdgeWidgetShortcut.Default,out chord)&&chord.Display=="Ctrl+Shift+D","Corsair default shortcut recognized");
+   Expect(EdgeWidgetShortcut.TryParse(EdgeWidgetShortcut.Default,out chord)&&chord.Display=="L Ctrl+L Shift+D","Corsair default explicitly labels left modifiers");
+   Expect(EdgeWidgetShortcut.TryParse("Ctrl+Shift+D",out chord)&&chord.Display==EdgeWidgetShortcut.Default,"legacy shortcut retains left-key behavior");
    var sequence=EdgeWidgetShortcut.Sequence(chord);
    Expect(sequence.Length==6&&sequence[0].Vk==0xA2&&!sequence[0].Up&&sequence[1].Vk==0xA0&&!sequence[1].Up&&sequence[2].Vk==0x44&&!sequence[2].Up&&sequence[3].Vk==0x44&&sequence[3].Up&&sequence[4].Vk==0xA0&&sequence[4].Up&&sequence[5].Vk==0xA2&&sequence[5].Up,"exact shortcut and symmetrical key release sequence");
-   Expect(EdgeWidgetShortcut.TryParse(" ctrl + alt + F12 ",out chord)&&chord.Display=="Ctrl+Alt+F12"&&chord.Keys[2]==0x7B,"custom iCUE shortcut canonicalized");
-   Expect(EdgeWidgetShortcut.TryParse("Ctrl+Alt+Shift+7",out chord)&&chord.Keys.Length==4&&chord.Keys[3]==0x37,"custom three-modifier shortcut and numeric key");
-   foreach(string invalid in new[]{"","Win+R","Alt+F4","Ctrl+Alt+Delete","Ctrl+Shift+D+E","Ctrl+Shift+F13","Ctrl+Shift+Tab","http://example.com","Ctrl+Ctrl+D"})
+   Expect(EdgeWidgetShortcut.TryParse(" ctrl + alt + F12 ",out chord)&&chord.Display=="L Ctrl+L Alt+F12"&&chord.Keys[2]==0x7B,"legacy custom iCUE shortcut canonicalized with left modifiers");
+   Expect(EdgeWidgetShortcut.TryParse("RShift+RCtrl+D",out chord)&&chord.Display=="R Ctrl+R Shift+D"&&chord.Keys[0]==0xA3&&chord.Keys[1]==0xA1,"right Control and Shift labels map to distinct keys, regardless of order");
+   Expect(EdgeWidgetShortcut.TryParse("Right Ctrl+L Alt+Right Shift+7",out chord)&&chord.Display=="R Ctrl+L Alt+R Shift+7"&&chord.Keys.Length==4&&chord.Keys[3]==0x37,"mixed three-modifier shortcut and numeric key");
+   string[] ctrl={"L Ctrl","R Ctrl"},alt={null,"L Alt","R Alt"},shift={null,"L Shift","R Shift"};
+   ushort[] ctrlVK={0xA2,0xA3},altVK={0,0xA4,0xA5},shiftVK={0,0xA0,0xA1};
+   int combos=0;
+   for(int c=0;c<ctrl.Length;c++)for(int a=0;a<alt.Length;a++)for(int h=0;h<shift.Length;h++){
+    if(a==0&&h==0)continue;
+    string value=ctrl[c]+(a==0?"":"+"+alt[a])+(h==0?"":"+"+shift[h])+"+D";
+    Expect(EdgeWidgetShortcut.TryParse(value,out chord)&&chord.Display==value,"exact side combination: "+value);
+    var expected=new List<ushort>{ctrlVK[c]};if(a>0)expected.Add(altVK[a]);if(h>0)expected.Add(shiftVK[h]);expected.Add(0x44);
+    var chordSequence=EdgeWidgetShortcut.Sequence(chord);bool correct=chordSequence.Length==expected.Count*2;
+    for(int i=0;i<expected.Count;i++)correct=correct&&chordSequence[i].Vk==expected[i]&&!chordSequence[i].Up&&chordSequence[chordSequence.Length-1-i].Vk==expected[i]&&chordSequence[chordSequence.Length-1-i].Up;
+    Expect(correct,"matching left/right key press and release: "+value);combos++;
+   }
+   Expect(combos==16,"all supported left/right modifier combinations covered");
+   ushort[] modifierKeys={0xA0,0xA1,0xA2,0xA3,0xA4,0xA5};
+   ushort[] scans={0x2A,0x36,0x1D,0x1D,0x38,0x38};
+   for(int i=0;i<modifierKeys.Length;i++){
+    var down=EdgeWidgetShortcut.KeyboardPacket(new EdgeWidgetShortcut.Stroke(modifierKeys[i],false));
+    var up=EdgeWidgetShortcut.KeyboardPacket(new EdgeWidgetShortcut.Stroke(modifierKeys[i],true));
+    uint flags=(i==3||i==5)?9u:8u;
+    Expect(down.vk==0&&up.vk==0&&down.scan==scans[i]&&up.scan==scans[i]&&down.flags==flags&&up.flags==(flags|2u),"physical modifier scan code and extended flag: "+modifierKeys[i].ToString("X"));
+   }
+   var main=EdgeWidgetShortcut.KeyboardPacket(new EdgeWidgetShortcut.Stroke(0x44,false));
+   Expect(main.vk==0x44&&main.scan==0&&main.flags==0,"ordinary shortcut key retains logical virtual-key input");
+   foreach(string invalid in new[]{"","Win+R","Alt+F4","Ctrl+Alt+Delete","Ctrl+Shift+D+E","Ctrl+Shift+F13","Ctrl+Shift+Tab","http://example.com","Ctrl+Ctrl+D","L Ctrl+R Ctrl+D","R Ctrl+L Shift+R Shift+D","R Ctrl+D","L Alt+L Shift+D","X Ctrl+L Shift+D"})
     Expect(!EdgeWidgetShortcut.TryParse(invalid,out chord),"unsupported shortcut rejected: "+invalid);
    Expect(IntPtr.Size==8&&EdgeWidgetShortcut.InputSize()==40,"native Windows x64 INPUT ABI size verified without sending keystrokes");
   }
@@ -107,24 +132,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.4.3/AeroGuide_v5.4.3_Windows_x64.msi";
-   Version current=new Version("5.4.2");
-   var release=ReleaseUpdater.Parse(Fixture("v5.4.3",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.4.3"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.4.2",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.4.4/AeroGuide_v5.4.4_Windows_x64.msi";
+   Version current=new Version("5.4.3");
+   var release=ReleaseUpdater.Parse(Fixture("v5.4.4",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.4.4"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.4.3",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.4.3",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.4.3",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.4.3","",url),"missing digest rejected");
-   Reject(Fixture("v5.4.3",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.4.3",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.4.3",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.4.3",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.4.3",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.4.3",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.4.3",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.4.4",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.4.4",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.4.4","",url),"missing digest rejected");
+   Reject(Fixture("v5.4.4",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.4.4",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.4.4",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.4.4",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.4.4",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.4.4",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.4.4",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.4.3",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.4.4",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");

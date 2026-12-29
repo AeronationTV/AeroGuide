@@ -35,11 +35,11 @@ namespace AeroGuide {
   public bool SpoilerSafe {get;set;} public string Selected {get;set;} public string SteamID {get;set;}
   public string WidgetShortcut {get;set;} public bool WidgetShortcutConfirmed {get;set;}
   public Dictionary<string,Profile> Profiles {get;set;}
-  public Settings(){Display="";Topmost=true;AutoFollow=true;AutoGuide=true;AutoUpdate=true;SpoilerSafe=true;Selected="";SteamID="";WidgetShortcut="Ctrl+Shift+D";WidgetShortcutConfirmed=false;Profiles=new Dictionary<string,Profile>();}
+  public Settings(){Display="";Topmost=true;AutoFollow=true;AutoGuide=true;AutoUpdate=true;SpoilerSafe=true;Selected="";SteamID="";WidgetShortcut=EdgeWidgetShortcut.Default;WidgetShortcutConfirmed=false;Profiles=new Dictionary<string,Profile>();}
  }
  // Trusted update channel: no API key, cookies, arbitrary mirrors or user-supplied URLs.
  static class ReleaseUpdater {
-  public const string Current="5.4.2";
+  public const string Current="5.4.3";
   public const string Repository="AeronationTV/AeroGuide";
   public const string ReleasesPage="https://github.com/"+Repository+"/releases";
   const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
@@ -624,25 +624,43 @@ namespace AeroGuide {
  // This helper only sends one explicitly requested, user-confirmed combination.
  // It has no global hook, automation timer, profile editing or key logging.
  static class EdgeWidgetShortcut {
-  internal const string Default="Ctrl+Shift+D";
+  internal const string Default="L Ctrl+L Shift+D";
   internal const string SetupUrl="https://www.corsair.com/us/en/explorer/diy-builder/accessories/how-to-switch-between-widgets-and-monitor-on-xeneon-edge/";
-  internal static readonly string[] Modifiers={"Ctrl+Shift","Ctrl+Alt","Ctrl+Alt+Shift"};
   internal static string[] KeyNames(){return Enumerable.Range('A',26).Select(c=>((char)c).ToString()).Concat(Enumerable.Range(0,10).Select(n=>n.ToString(CultureInfo.InvariantCulture))).Concat(Enumerable.Range(1,12).Select(n=>"F"+n)).ToArray();}
   internal sealed class Chord {
-   public string Display,Modifier,KeyName;public ushort[] Keys;
+   public string Display,Ctrl,Alt,Shift,KeyName;public ushort[] Keys;
+  }
+  // Legacy unqualified modifiers represented the left key in v5.4.2.
+  // Keep that behavior for existing settings, but show the exact side now.
+  static string ModifierToken(string token,string name){
+   string compact=token.Trim().Replace(" ","").ToUpperInvariant(),upper=name.ToUpperInvariant();
+   if(compact==upper||compact=="L"+upper||compact=="LEFT"+upper)return "L "+name;
+   if(compact=="R"+upper||compact=="RIGHT"+upper)return "R "+name;
+   return null;
   }
   internal static bool TryParse(string value,out Chord chord){
-   chord=null;if(String.IsNullOrWhiteSpace(value)||value.Length>40)return false;
+   chord=null;if(String.IsNullOrWhiteSpace(value)||value.Length>90)return false;
    string[] bits=value.Split('+');if(bits.Length<3||bits.Length>4)return false;
    string key=bits[bits.Length-1].Trim().ToUpperInvariant();
-   string mod=String.Join("+",bits.Take(bits.Length-1).Select(b=>b.Trim()));
-   string canonical=Modifiers.FirstOrDefault(m=>m.Equals(mod,StringComparison.OrdinalIgnoreCase));if(canonical==null||!KeyNames().Contains(key,StringComparer.Ordinal))return false;
-   ushort vk;
-   if(key.Length==1)vk=(ushort)key[0];else vk=(ushort)(0x70+Int32.Parse(key.Substring(1),CultureInfo.InvariantCulture)-1);
-   List<ushort> keys=new List<ushort>();keys.Add(0xA2); // left Ctrl
-   if(canonical.Contains("Alt"))keys.Add(0xA4);
-   if(canonical.Contains("Shift"))keys.Add(0xA0);
-   keys.Add(vk);chord=new Chord(){Display=canonical+"+"+key,Modifier=canonical,KeyName=key,Keys=keys.ToArray()};return true;
+   if(!KeyNames().Contains(key,StringComparer.Ordinal))return false;
+   string ctrl=null,alt=null,shift=null;
+   foreach(string bit in bits.Take(bits.Length-1)){
+    string t=ModifierToken(bit,"Ctrl");
+    if(t!=null){if(ctrl!=null)return false;ctrl=t;continue;}
+    t=ModifierToken(bit,"Alt");
+    if(t!=null){if(alt!=null)return false;alt=t;continue;}
+    t=ModifierToken(bit,"Shift");
+    if(t!=null){if(shift!=null)return false;shift=t;continue;}
+    return false;
+   }
+   if(ctrl==null||(alt==null&&shift==null))return false;
+   ushort vk=key.Length==1?(ushort)key[0]:(ushort)(0x70+Int32.Parse(key.Substring(1),CultureInfo.InvariantCulture)-1);
+   List<ushort> keys=new List<ushort>();
+   keys.Add(ctrl=="R Ctrl"?(ushort)0xA3:(ushort)0xA2);
+   if(alt!=null)keys.Add(alt=="R Alt"?(ushort)0xA5:(ushort)0xA4);
+   if(shift!=null)keys.Add(shift=="R Shift"?(ushort)0xA1:(ushort)0xA0);
+   keys.Add(vk);
+   chord=new Chord(){Display=String.Join("+",new[]{ctrl,alt,shift,key}.Where(t=>t!=null)),Ctrl=ctrl,Alt=alt,Shift=shift,KeyName=key,Keys=keys.ToArray()};return true;
   }
   internal sealed class Stroke {
    public ushort Vk;public bool Up;
@@ -655,7 +673,7 @@ namespace AeroGuide {
   // Native INPUT must have the size/alignment of the largest union member, even
   // though the feature only submits keyboard events.
   [StructLayout(LayoutKind.Sequential)]struct MouseInput{public int dx,dy;public uint mouseData,flags,time;public UIntPtr extra;}
-  [StructLayout(LayoutKind.Sequential)]struct KeyInput{public ushort vk,scan;public uint flags,time;public UIntPtr extra;}
+  [StructLayout(LayoutKind.Sequential)]internal struct KeyInput{public ushort vk,scan;public uint flags,time;public UIntPtr extra;}
   [StructLayout(LayoutKind.Sequential)]struct HardwareInput{public uint message;public ushort low,high;}
   [StructLayout(LayoutKind.Explicit)]struct InputUnion{
    [FieldOffset(0)]public MouseInput mouse;
@@ -666,8 +684,24 @@ namespace AeroGuide {
   [DllImport("user32.dll",SetLastError=true)]static extern uint SendInput(uint count,NativeInput[] input,int size);
   [DllImport("user32.dll")]static extern short GetAsyncKeyState(int key);
   internal static int InputSize(){return Marshal.SizeOf(typeof(NativeInput));}
+  // Windows scan-code mode specifies the actual modifier location. Right
+  // Ctrl and Right Alt use the E0 extended-key flag; Right Shift is distinct.
+  // The final letter/number/function key remains a logical virtual key.
+  internal static KeyInput KeyboardPacket(Stroke stroke){
+   ushort scan=0;uint flags=stroke.Up?2u:0u;
+   switch(stroke.Vk){
+    case 0xA0:scan=0x2A;break; // Left Shift
+    case 0xA1:scan=0x36;break; // Right Shift
+    case 0xA2:scan=0x1D;break; // Left Control
+    case 0xA3:scan=0x1D;flags|=1u;break; // Right Control (E0)
+    case 0xA4:scan=0x38;break; // Left Alt
+    case 0xA5:scan=0x38;flags|=1u;break; // Right Alt (E0)
+   }
+   if(scan!=0)return new KeyInput(){vk=0,scan=scan,flags=flags|8u};
+   return new KeyInput(){vk=stroke.Vk,flags=flags};
+  }
   static NativeInput Native(Stroke stroke){
-   return new NativeInput(){type=1,data=new InputUnion(){key=new KeyInput(){vk=stroke.Vk,flags=stroke.Up?2u:0u}}};
+   return new NativeInput(){type=1,data=new InputUnion(){key=KeyboardPacket(stroke)}};
   }
   internal static bool ICueRunning(){
    try{Process[] p=Process.GetProcessesByName("iCUE");try{return p.Length>0;}finally{foreach(Process process in p)process.Dispose();}}catch{return false;}
@@ -1409,25 +1443,40 @@ namespace AeroGuide {
    if(!EdgeWidgetShortcut.TryParse(settings.WidgetShortcut,out parsed))EdgeWidgetShortcut.TryParse(EdgeWidgetShortcut.Default,out parsed);
    using(Form f=new Form()){
     f.Text="XENEON EDGE · iCUE display switch";f.StartPosition=FormStartPosition.CenterParent;
-    f.ClientSize=new Size(600,284);f.FormBorderStyle=FormBorderStyle.FixedDialog;f.MaximizeBox=false;f.MinimizeBox=false;
+    f.ClientSize=new Size(620,332);f.FormBorderStyle=FormBorderStyle.FixedDialog;f.MaximizeBox=false;f.MinimizeBox=false;
     f.BackColor=panel;f.ForeColor=white;f.TopMost=TopMost;f.Font=new Font("Segoe UI",11);
-    Label title=new Label(){Text="Set your iCUE display-mode shortcut",Left=18,Top=14,Width=560,Height=30,ForeColor=white,Font=new Font("Segoe UI",14,FontStyle.Bold)};f.Controls.Add(title);
-    Label details=new Label(){Text="In iCUE, select XENEON EDGE → Screen Setup → Switch Display Mode. Configure the same shortcut below. Ctrl+Shift+D is the default. Leave iCUE running in the background.",Left=18,Top=49,Width=560,Height=76,ForeColor=muted};f.Controls.Add(details);
-    ComboBox modifier=new ComboBox(){Left=18,Top=130,Width=270,DropDownStyle=ComboBoxStyle.DropDownList,BackColor=bg,ForeColor=white};
-    modifier.Items.AddRange(EdgeWidgetShortcut.Modifiers.Cast<object>().ToArray());modifier.SelectedItem=parsed.Modifier;f.Controls.Add(modifier);
-    Label plus=new Label(){Text="+",Left=295,Top=132,Width=22,Height=28,ForeColor=muted};f.Controls.Add(plus);
-    ComboBox key=new ComboBox(){Left=320,Top=130,Width=260,DropDownStyle=ComboBoxStyle.DropDownList,BackColor=bg,ForeColor=white};
-    key.Items.AddRange(EdgeWidgetShortcut.KeyNames().Cast<object>().ToArray());key.SelectedItem=parsed.KeyName;f.Controls.Add(key);
-    CheckBox confirm=new CheckBox(){Text="I've configured this exact shortcut in iCUE.",Left=18,Top=175,Width=560,Height=27,ForeColor=white,AutoSize=false};
+    Label title=new Label(){Text="Set your exact iCUE display-mode shortcut",Left=18,Top=14,Width=584,Height=30,ForeColor=white,Font=new Font("Segoe UI",14,FontStyle.Bold)};f.Controls.Add(title);
+    Label details=new Label(){Text="In iCUE, select XENEON EDGE → Screen Setup → Switch Display Mode. Match each key's L (left) or R (right) label below. Leave iCUE running.",Left=18,Top=49,Width=584,Height=66,ForeColor=muted};f.Controls.Add(details);
+    string[] names={"Control","Alt","Shift","Key"};
+    string[][] options={new[]{"L Ctrl","R Ctrl"},new[]{"None","L Alt","R Alt"},new[]{"None","L Shift","R Shift"},EdgeWidgetShortcut.KeyNames()};
+    string[] selected={parsed.Ctrl,parsed.Alt??"None",parsed.Shift??"None",parsed.KeyName};
+    ComboBox[] selectors=new ComboBox[4];
+    for(int i=0;i<selectors.Length;i++){
+     int x=18+i*148;
+     Label label=new Label(){Text=names[i],Left=x,Top=118,Width=136,Height=23,ForeColor=muted};f.Controls.Add(label);
+     ComboBox box=new ComboBox(){Left=x,Top=144,Width=136,DropDownStyle=ComboBoxStyle.DropDownList,BackColor=bg,ForeColor=white};
+     box.Items.AddRange(options[i].Cast<object>().ToArray());box.SelectedItem=selected[i];f.Controls.Add(box);selectors[i]=box;
+    }
+    Label preview=new Label(){Left=18,Top=187,Width=584,Height=30,ForeColor=white,Font=new Font("Segoe UI",12,FontStyle.Bold)};f.Controls.Add(preview);
+    CheckBox confirm=new CheckBox(){Text="I've configured these exact keys in iCUE.",Left=18,Top=228,Width=584,Height=27,ForeColor=white,AutoSize=false};
     confirm.Checked=settings.WidgetShortcutConfirmed;f.Controls.Add(confirm);
-    Button help=DialogButton("Corsair setup guide",18,231,180,34);help.Click+=(sender,args)=>Open(EdgeWidgetShortcut.SetupUrl);f.Controls.Add(help);
-    Button save=DialogButton("Save shortcut",443,231,137,34);save.Enabled=confirm.Checked;save.DialogResult=DialogResult.OK;f.Controls.Add(save);
-    Button cancel=DialogButton("Cancel",311,231,124,34);cancel.DialogResult=DialogResult.Cancel;f.Controls.Add(cancel);
-    confirm.CheckedChanged+=(sender,args)=>save.Enabled=confirm.Checked;
-    modifier.SelectedIndexChanged+=(sender,args)=>confirm.Checked=false;key.SelectedIndexChanged+=(sender,args)=>confirm.Checked=false;
-    f.AcceptButton=save;f.CancelButton=cancel;
+    Button help=DialogButton("Corsair setup guide",18,278,180,34);help.Click+=(sender,args)=>Open(EdgeWidgetShortcut.SetupUrl);f.Controls.Add(help);
+    Button save=DialogButton("Save shortcut",465,278,137,34);save.DialogResult=DialogResult.OK;f.Controls.Add(save);
+    Button cancel=DialogButton("Cancel",333,278,124,34);cancel.DialogResult=DialogResult.Cancel;f.Controls.Add(cancel);
+    Func<EdgeWidgetShortcut.Chord> readChord=()=>{
+     EdgeWidgetShortcut.Chord value;
+     string choice=String.Join("+",selectors.Select(box=>Convert.ToString(box.SelectedItem)).Where(t=>t!="None"));
+     return EdgeWidgetShortcut.TryParse(choice,out value)?value:null;
+    };
+    Action refresh=()=>{
+     EdgeWidgetShortcut.Chord value=readChord();preview.Text=value==null?"Choose Alt, Shift, or both.":"Shortcut: "+value.Display;
+     preview.ForeColor=value==null?gold:cyan;confirm.Enabled=value!=null;save.Enabled=value!=null&&confirm.Checked;
+    };
+    confirm.CheckedChanged+=(sender,args)=>refresh();
+    foreach(ComboBox box in selectors)box.SelectedIndexChanged+=(sender,args)=>{confirm.Checked=false;refresh();};
+    refresh();f.AcceptButton=save;f.CancelButton=cancel;
     if(f.ShowDialog(this)!=DialogResult.OK||!confirm.Checked)return false;
-    EdgeWidgetShortcut.Chord chord;if(!EdgeWidgetShortcut.TryParse(Convert.ToString(modifier.SelectedItem)+"+"+Convert.ToString(key.SelectedItem),out chord))return false;
+    EdgeWidgetShortcut.Chord chord=readChord();if(chord==null)return false;
     settings.WidgetShortcut=chord.Display;settings.WidgetShortcutConfirmed=true;Save();status="iCUE shortcut configured: "+chord.Display;Invalidate();return true;
    }
   }

@@ -63,7 +63,7 @@ jobs:
             'Microsoft Defender scan not available on this hosted runner. No clean-virus-scan claim is made. Use normal Windows security; do not run flagged files.' | Set-Content BUILD_VERIFICATION.txt
             Write-Warning (Get-Content BUILD_VERIFICATION.txt -Raw)
           }
-          Add-Content BUILD_VERIFICATION.txt 'Windows compiler, assembly identity, NuGet package signature verification, update metadata and MSI hash/identity tests, real Windows Installer upgrade/uninstall tests, artwork geometry/contrast, library tile and Store navigation policy tests, iCUE shortcut format and native input layout tests, and packaging checks passed. AeroGuide itself is unsigned.'
+          Add-Content BUILD_VERIFICATION.txt 'Windows compiler, assembly identity, NuGet package signature verification, update metadata and MSI hash/identity tests, real Windows Installer upgrade/uninstall tests, artwork geometry/contrast, library tile and Store navigation policy tests, iCUE shortcut format, all left/right modifier combinations, scan codes, extended flags and native input layout tests, and packaging checks passed. AeroGuide itself is unsigned.'
           Get-Content BUILD_VERIFICATION.txt
       - name: Publish new stable version
         shell: pwsh
@@ -77,7 +77,7 @@ jobs:
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) { Write-Host "Release already exists; never overwrite released assets."; exit 0 }
           $notes = @"
-          New iCUE Widgets button in the dashboard footer: switch to the XENEON EDGE's existing widget mode using Corsair's configurable Switch Display Mode shortcut. Set the matching shortcut once (default Ctrl+Shift+D) and keep iCUE running. AeroGuide remains open; use the physical shortcut or AeroGuide's Windows notification-area menu to return. iCUE owns the widget screen, and actual hotkey acceptance needs physical EDGE testing. Existing Library, Store, and verified MSI updates are unchanged.
+          Exact iCUE modifier sides: choose L Ctrl or R Ctrl, plus independent L/R Alt and Shift in Settings > iCUE shortcut. The preview shows the selected chord, e.g. R Ctrl+L Shift+D. Windows receives the correct modifier scan codes and extended-key flags. Existing shortcuts without L/R labels retain their left-key behavior; actual iCUE hotkey acceptance still requires physical XENEON EDGE testing. The Library, Store and verified MSI updater are unchanged.
 
           If you are already on v5.4.0 or later, use Settings > Check updates > Install. For a one-time transition from an older ZIP build, download and install the MSI, then launch AeroGuide from Start. The ZIP remains available for portable use; selecting install from a portable build installs a separate managed copy. Existing settings remain intact. Older versions are superseded; do not run files flagged by Windows Security. AeroGuide is unsigned and a clean detection result cannot be guaranteed. See BUILD_VERIFICATION.txt for actual scan availability and verification results.
           "@
