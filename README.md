@@ -1,14 +1,14 @@
-# AeroGuide v5.2.0 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.3.0 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
-**[Download the latest Windows release](https://github.com/AeronationTV/AeroGuide/releases/latest)** · [View release history](https://github.com/AeronationTV/AeroGuide/releases)
+**[Download the latest Windows package](https://github.com/AeronationTV/AeroGuide/releases/latest)** · [View release history](https://github.com/AeronationTV/AeroGuide/releases)
 
 AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed for the 2560 × 720 EDGE display.
 
 ## Getting started
 
-1. Close older AeroGuide versions. Set Windows to **Extend these displays** and run AeroGuide.exe. On first start the native launcher uses Windows' built-in .NET Framework C# compiler and caches the compiled app under `%LOCALAPPDATA%\AeroGuide\bin-v5.2.0`. No admin access or new .NET runtime is required on a standard Windows 11 system.
+1. Close older AeroGuide versions. Download the complete Windows x64 ZIP, extract it into a new folder, and keep the supplied DLLs beside `AeroGuide.exe`. Set Windows to **Extend these displays**, and open AeroGuide.exe. It is compiled on Windows before distribution and requires no administrator access or first-run compiler.
 2. AeroGuide automatically selects a 2560 × 720 display; if necessary, choose it in Settings. F11 switches between fullscreen and windowed mode with the app focused.
 3. Launch a Steam game or select one in the library. Auto-follow switches the displayed game when a running game is detected. Manual selection pins the game until Auto-follow is reenabled.
 4. The Overview is arranged in three panels: Steam achievements, interactive YouTube guides, and an installed-game case carousel.
@@ -28,14 +28,14 @@ The left panel shows Steam achievement progress, three browsable achievements, a
 
 The center pane is a real Microsoft Edge WebView2 browser, not an image or external-window shortcut. It supports normal YouTube browsing, search, scrolling and playback.
 
-- **Enable YouTube** requests consent before downloading the official WebView2 SDK (pinned 1.0.3719.77) from NuGet. The app reuses the same SDK binaries from AeroGuide v5.1, v5, v4 or v3 when available. Windows' installed Evergreen WebView2 runtime provides the browser engine.
+- The build includes Microsoft's official WebView2 SDK (pinned 1.0.3719.77), verified as a signed NuGet package before compilation. AeroGuide uses Windows' installed Evergreen WebView2 Runtime. There are no runtime SDK downloads, DLL installation or reuse of executable files from old versions.
 - **Auto** is on by default. Whenever a new running Steam title is detected, AeroGuide searches YouTube for `<game name> guide`, even if the dashboard is manually pinned to another game. This replaces the previous guide page, so turn Auto off if you want to keep watching an existing video. If you have not enabled the browser, the search is queued until it is ready.
 - **Guides** searches for the dashboard's selected game. Search allows a custom query. Back, reload and external-browser actions are available. Expand grows the browser into the case-wheel space; Shrink restores the three-panel view.
 - If the runtime is missing, use the official Microsoft installation shortcut. If a YouTube page or playback is unsupported in the embedded browser, use the open-in-browser option. No YouTube API key is required, and no account or playback restrictions are bypassed.
 
-The separate browser profile is at `%LOCALAPPDATA%\AeroGuide\youtube-webview-profile`. No Steam credentials are shared with it. The SDK installer extracts only expected x64 and .NET Framework binaries from the official HTTPS NuGet package. Embedded navigation is restricted to HTTPS YouTube and Google consent/account hosts. The app does not import external browser cookies, expose native host objects, or allow unnecessary site permissions/downloads.
+The separate browser profile is at `%LOCALAPPDATA%\AeroGuide\youtube-webview-profile`. No Steam credentials are shared with it. Embedded navigation is restricted to HTTPS YouTube and Google consent/account hosts. The app does not import external browser cookies, expose native host objects, or allow unnecessary site permissions/downloads.
 
-If automatic SDK retrieval fails, obtain the official package at https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3719.77 and extract the .NET Framework Core/WinForms assemblies (`Microsoft.Web.WebView2.Core.dll`, `Microsoft.Web.WebView2.WinForms.dll`) and x64 `WebView2Loader.dll` next to `AeroGuide.Core.exe` in `%LOCALAPPDATA%\AeroGuide\bin-v5.2.0`. Copy the loader from `runtimes/win-x64/native` or the SDK's x64 native folder. Reopen AeroGuide. Use only the official package.
+If browser files are missing, extract the complete new release package. If the Evergreen runtime is absent, use the official Microsoft runtime download link in AeroGuide. No files are downloaded into the app directory by AeroGuide itself.
 
 ## Installed-game case wheel and reviews
 
@@ -48,20 +48,24 @@ If automatic SDK retrieval fails, obtain the official package at https://www.nug
 
 The Intel tab retains game artwork, session time, observed playtime, editable notes, and store/guide shortcuts. Observed playtime is measured while AeroGuide is open, not Steam lifetime playtime. The app reads Steam metadata and public services only; it does not modify game files, inject code into games, or read game memory.
 
-## Automatic updates
+## Automatic update checks
 
-AeroGuide checks the latest stable public release of [AeronationTV/AeroGuide](https://github.com/AeronationTV/AeroGuide/releases) shortly after startup and every six hours. The automatic check can be disabled in Settings, and Check updates performs an immediate manual check. When an update is available the footer and Settings show an Install button. Approve the download and restart at your convenience. The app does not force a restart during a game.
+AeroGuide checks the latest stable public release of [AeronationTV/AeroGuide](https://github.com/AeronationTV/AeroGuide/releases) shortly after startup and every six hours. Settings offers Auto check and Check updates. When a new release is available, Get update opens the official GitHub release page. AeroGuide never downloads, installs or replaces an executable automatically. Close AeroGuide and extract the complete new package into a new folder. Settings remain in LocalAppData.
 
-The updater only fetches the canonical GitHub repository's stable release metadata and the exact AeroGuide.exe release asset over HTTPS. It requires the published GitHub SHA-256 digest, matching size, a native x64 PE and the AeroGuide launcher marker. It refuses unknown mirrors, unsupported tags, drafts, prereleases, downgrades or incomplete verification. This is integrity checking against the trusted public GitHub repository, not independent code signing. After validation it uses an atomic file replacement in the launcher folder, retains a .previous-version executable backup, then closes and restarts the app after the single-instance mutex is released. Settings in the existing LocalAppData folder remain untouched. Launch from a writable extracted folder; if updating fails, the existing executable remains and the GitHub release page is available for manual downloads.
+The app validates stable version tags, the canonical package URL and published release metadata. GitHub publishes the SHA-256 digest and the release contains a checksum manifest for manual integrity checks. This does not replace independent code signing or antivirus checks.
+
+## Security and distribution
+
+Version 5.3.0 removes the legacy native launcher from the distributed application, first-run source compilation, runtime browser SDK installation and self-replacing updater. This is a structural security improvement, not a promise that antivirus products will clear the release. Windows Defender reportedly flagged the older v5.2.0 download; do not restore or run a quarantined copy. AeroGuide is not Authenticode-signed. If Windows flags a file, leave protection enabled, report the detection name and hash, and request analysis from [Microsoft Security Intelligence](https://www.microsoft.com/en-us/wdsi/filesubmission). See the release's BUILD_VERIFICATION.txt for actual test results and Defender scan availability.
 
 ## Publish another release
 
-Maintainers bump version.txt, ReleaseUpdater.Current in src/AeroGuide.cs and the bin-v version strings in src/launcher.c and src/test_launcher.c to the same three-part version. Commit to main. The GitHub Actions workflow compiles the core and tests the updater on Windows, builds and tests the launcher, packages the release, and publishes a new version's release assets (AeroGuide.exe, portable ZIP, SHA256SUMS.txt). It never overwrites an existing published release; bump the version for a correction. The workflow uses the repository's GitHub Actions token only, and no token is built into the app. Actions must be enabled and allowed to write release contents. For a manual release, build with the provided scripts and upload AeroGuide.exe to a published stable release tagged vX.Y.Z.
+Maintain version.txt, ReleaseUpdater.Current in src/AeroGuide.cs, assembly metadata in src/AssemblyInfo.cs, and the manifest's application version. Commit to main. GitHub Actions verifies Microsoft's signed NuGet package, compiles the app and tests directly on a Windows runner, validates the package and checksums, scans with Defender when available, and refuses publication if that scan reports a release-file detection. The workflow publishes a complete Windows ZIP, SHA256SUMS.txt and BUILD_VERIFICATION.txt; it never overwrites existing published assets. For a correction, bump the version. No token is built into the app.
 
 ## Included brand
 
-The original teal compass / A logo is embedded as the launcher's multi-resolution Windows icon and the dashboard's form icon and header mark. The editable source package includes the PNG and multi-resolution ICO in assets/, and the PE resource utility in src/embed_icon.py.
+The original teal compass / A logo is embedded as the compiled app's multi-resolution Windows icon and its window/header mark. Editable PNG and ICO files are in assets/.
 
 ## Source and compilation
 
-`Build-Core.cmd` builds the WinForms app from source using the in-box .NET Framework compiler, with no compile-time NuGet dependencies. The native launcher source, build script, and test harness are included. If first-run compilation fails, preserve `%LOCALAPPDATA%\AeroGuide\bin-v5.2.0\build.log`. The launcher was tested using Win32 test doubles on Linux; projected case geometry and asset-path validation were checked using static and modeled tests. The included Windows updater test suite exercises version gating and release integrity. The actual Windows UI, live Steam asset requests, connected Steam account, and embedded YouTube playback have not been tested on physical EDGE hardware.
+On Windows with PowerShell 7, the .NET SDK and the in-box .NET Framework compiler, run `pwsh -File src/Build-Release.ps1` from the repository. The script verifies the signed official SDK package before compiling and places all files into build/release-VERSION. Run `python src/package_release.py` to make the redistribution ZIP. Windows updater metadata tests exercise version gating and canonical release URL validation. Projected case geometry and asset paths are tested separately. Live Windows UI, Steam account access and YouTube playback on physical EDGE hardware still require device testing.

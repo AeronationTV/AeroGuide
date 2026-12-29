@@ -10,30 +10,8 @@ concurrency:
   group: aeroguide-release
   cancel-in-progress: false
 jobs:
-  windows-tests:
-    runs-on: windows-latest
-    if: github.repository == 'AeronationTV/AeroGuide' && github.ref == 'refs/heads/main'
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Compile and run updater tests on Windows
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-          if (!(Test-Path $csc)) { throw '.NET Framework compiler unavailable' }
-          New-Item -ItemType Directory -Force build | Out-Null
-          $core = Join-Path $PWD.Path "src\AeroGuide.cs"
-          $tests = Join-Path $PWD.Path "src\UpdaterTests.cs"
-          $out = Join-Path $PWD.Path "build\UpdaterTests.exe"
-          & $csc /nologo /target:exe /platform:x64 /codepage:65001 /main:AeroGuide.UpdaterTests /r:System.dll /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Security.dll /r:System.IO.Compression.dll "/out:$out" $core $tests
-          if ($LASTEXITCODE -ne 0) { throw 'Core compilation failed' }
-          & .\build\UpdaterTests.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Updater tests failed' }
   build-release:
-    needs: windows-tests
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     if: github.repository == 'AeronationTV/AeroGuide' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
@@ -41,30 +19,59 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Build and verify native x64 launcher
+      - name: Verify official SDK and compile Windows application
+        shell: pwsh
+        run: ./src/Build-Release.ps1
+      - name: Validate geometry and package direct managed application
+        shell: pwsh
         run: |
-          set -euo pipefail
-          if ! command -v x86_64-w64-mingw32-gcc >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
-          fi
-          python3 src/build_launcher.py
-          gcc -O2 src/test_launcher.c -o build/test_launcher
-          for mode in 0 1 2; do build/test_launcher AeroGuide.exe src/AeroGuide.cs "$mode"; done
-          python3 src/test_artwork_geometry.py
-          python3 src/package_release.py
-      - name: Publish new stable version (never overwrite an existing release)
+          python src/test_artwork_geometry.py
+          if ($LASTEXITCODE -ne 0) { throw 'Geometry tests failed' }
+          python src/package_release.py
+          if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
+      - name: Scan build with Microsoft Defender if available
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content version.txt -Raw).Trim()
+          $dir = (Resolve-Path "build/release-$version").Path
+          $zip = (Resolve-Path "AeroGuide_v${version}_Windows_x64.zip").Path
+          $before = Get-ChildItem -LiteralPath $dir -File | Get-FileHash -Algorithm SHA256
+          $zipBefore = Get-FileHash -LiteralPath $zip -Algorithm SHA256
+          $status = $null
+          if (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue) {
+            try { $status = Get-MpComputerStatus -ErrorAction Stop } catch { Write-Warning "Defender status unavailable: $_" }
+          }
+          if ($status -and $status.AntivirusEnabled -and $status.AMServiceEnabled) {
+            Start-MpScan -ScanType CustomScan -ScanPath $dir -ErrorAction Stop
+            Start-MpScan -ScanType CustomScan -ScanPath $zip -ErrorAction Stop
+            $detections = Get-MpThreatDetection -ErrorAction Stop | Where-Object { @($_.Resources | Where-Object { $_ -like "*$dir*" -or $_ -like "*$zip*" }).Count -gt 0 }
+            if ($detections) { $detections | Format-List; throw 'Microsoft Defender detection in release files; publication stopped' }
+            foreach ($file in $before) {
+              if (!(Test-Path -LiteralPath $file.Path) -or (Get-FileHash -LiteralPath $file.Path -Algorithm SHA256).Hash -ne $file.Hash) { throw 'Release file missing or modified during scan' }
+            }
+            if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $zipBefore.Hash) { throw 'ZIP modified during scan' }
+            "Defender custom scans completed; no matching release-file detections reported. Definitions: $($status.AntivirusSignatureVersion). This is not a guarantee of safety." | Set-Content BUILD_VERIFICATION.txt
+          } else {
+            'Microsoft Defender scan not available on this hosted runner. No clean-virus-scan claim is made. Use normal Windows security; do not run flagged files.' | Set-Content BUILD_VERIFICATION.txt
+            Write-Warning (Get-Content BUILD_VERIFICATION.txt -Raw)
+          }
+          Add-Content BUILD_VERIFICATION.txt 'Windows compiler, assembly identity, NuGet package signature verification, updater tests and packaging checks passed. AeroGuide itself is unsigned.'
+      - name: Publish new stable version
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          version="$(tr -d '\r\n' < version.txt)"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          tag="v$version"
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $tag already exists; refuse to replace published assets."
-            exit 0
-          fi
-          gh release create "$tag" AeroGuide.exe "AeroGuide_v${version}_Windows_x64.zip" SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "AeroGuide $tag" \
-            --notes "Windows x64 launcher and portable package. GitHub's release asset SHA-256 digest is used by the in-app updater." --latest
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content version.txt -Raw).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
+          $tag = "v$version"
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) { Write-Host "Release already exists; never overwrite released assets."; exit 0 }
+          $notes = @"
+          Security-focused packaging revision: a directly compiled .NET Framework application with the verified official Microsoft WebView2 SDK included. No first-run compilation, runtime DLL installation, self-replacement or automatic executable downloads. Automatic update checks remain; users install updates via the official release page.
+
+          Download the complete ZIP and extract all files into a new folder. Older versions are superseded; do not run files flagged by Windows Security. AeroGuide is unsigned and a clean detection result cannot be guaranteed. See BUILD_VERIFICATION.txt for actual scan availability and verification results.
+          "@
+          gh release create $tag "AeroGuide_v${version}_Windows_x64.zip" SHA256SUMS.txt BUILD_VERIFICATION.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AeroGuide $tag" --notes $notes --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }

@@ -5,7 +5,6 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
-using System.IO.Compression;
 using System.Reflection;
 using System.Linq.Expressions;
 using System.Threading.Tasks;
@@ -39,10 +38,9 @@ namespace AeroGuide {
  }
  // Trusted update channel: no API key, cookies, arbitrary mirrors or user-supplied URLs.
  static class ReleaseUpdater {
-  public const string Current="5.2.0";
+  public const string Current="5.3.0";
   public const string Repository="AeronationTV/AeroGuide";
   public const string ReleasesPage="https://github.com/"+Repository+"/releases";
-  public const string Marker="AeroGuide.ReleaseLauncher.v1";
   const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
   const long MaxAsset=32*1024*1024;
   internal class Release {
@@ -53,7 +51,6 @@ namespace AeroGuide {
   static object Value(Dictionary<string,object> d,string key){object o;return d!=null&&d.TryGetValue(key,out o)?o:null;}
   static string Str(Dictionary<string,object> d,string key){return Convert.ToString(Value(d,key),CultureInfo.InvariantCulture)??"";}
   static bool GoodUri(Uri u){return u!=null&&u.Scheme=="https"&&u.IsDefaultPort&&String.IsNullOrEmpty(u.UserInfo);}
-  static bool DownloadHost(Uri u){if(!GoodUri(u))return false;return new[]{"github.com","release-assets.githubusercontent.com","objects.githubusercontent.com","github-releases.githubusercontent.com"}.Contains(u.IdnHost,StringComparer.OrdinalIgnoreCase);}
   internal static Release Parse(string json,Version current){
    var d=Dict(Store.Json().DeserializeObject(json));if(d==null)throw new InvalidDataException("Invalid release metadata.");
    // Ignore drafts, preview releases and nonstandard tags. Never downgrade.
@@ -61,23 +58,24 @@ namespace AeroGuide {
    string tag=Str(d,"tag_name");Version ver;
    if(!Regex.IsMatch(tag,@"^v(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$")||!Version.TryParse(tag.Substring(1),out ver))throw new InvalidDataException("Unsupported release version.");
    if(ver<=current)return null;
+   string packageName="AeroGuide_"+tag+"_Windows_x64.zip";
    var items=Value(d,"assets") as System.Collections.IEnumerable;Release found=null;
    if(items!=null)foreach(object item in items){
-    var a=Dict(item);if(Str(a,"name")!="AeroGuide.exe")continue;
+    var a=Dict(item);if(Str(a,"name")!=packageName)continue;
     string digest=Str(a,"digest"),url=Str(a,"browser_download_url");long size;Uri uri;
-    string expected="https://github.com/"+Repository+"/releases/download/"+tag+"/AeroGuide.exe";
-    if(found!=null||!Regex.IsMatch(digest,@"^sha256:[a-fA-F0-9]{64}$")||!Int64.TryParse(Str(a,"size"),out size)||size<1024||size>MaxAsset||Str(a,"state")!="uploaded"||!Uri.TryCreate(url,UriKind.Absolute,out uri)||!GoodUri(uri)||!String.Equals(uri.AbsoluteUri,expected,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Release executable has missing or invalid verification metadata.");
+    string expected="https://github.com/"+Repository+"/releases/download/"+tag+"/"+packageName;
+    if(found!=null||!Regex.IsMatch(digest,@"^sha256:[a-fA-F0-9]{64}$")||!Int64.TryParse(Str(a,"size"),out size)||size<1024||size>MaxAsset||Str(a,"state")!="uploaded"||!Uri.TryCreate(url,UriKind.Absolute,out uri)||!GoodUri(uri)||!String.Equals(uri.AbsoluteUri,expected,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Release package has missing or invalid verification metadata.");
     found=new Release(){Tag=tag,Url=expected,Digest=digest.Substring(7).ToLowerInvariant(),Size=size,Version=ver};
    }
-   if(found==null)throw new InvalidDataException("The release has no verified AeroGuide.exe asset.");
+   if(found==null)throw new InvalidDataException("The release has no verified Windows package asset.");
    return found;
   }
-  static HttpWebResponse Request(Uri uri,bool binary){
-   if(binary?!DownloadHost(uri):!GoodUri(uri)||!uri.Host.Equals("api.github.com",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Unexpected update host.");
+  static HttpWebResponse Request(Uri uri){
+   if(!GoodUri(uri)||!uri.Host.Equals("api.github.com",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Unexpected update host.");
    ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
    var req=(HttpWebRequest)WebRequest.Create(uri);req.AllowAutoRedirect=false;req.Timeout=20000;req.ReadWriteTimeout=15000;
-   req.UserAgent="AeroGuide/"+Current;req.Accept=binary?"application/octet-stream":"application/vnd.github+json";
-   if(!binary)req.Headers["X-GitHub-Api-Version"]="2022-11-28";
+   req.UserAgent="AeroGuide/"+Current;req.Accept="application/vnd.github+json";
+   req.Headers["X-GitHub-Api-Version"]="2022-11-28";
    return (HttpWebResponse)req.GetResponse();
   }
   static void CopyBounded(Stream input,Stream output,long limit,DateTime deadline){
@@ -86,7 +84,7 @@ namespace AeroGuide {
   }
   internal static CheckResult Check(){
    try{
-    string json;using(HttpWebResponse resp=Request(new Uri(Api),false)){
+    string json;using(HttpWebResponse resp=Request(new Uri(Api))){
      if((int)resp.StatusCode!=200||resp.ContentLength>2*1024*1024)throw new IOException("Unexpected GitHub response.");
      using(Stream input=resp.GetResponseStream())using(MemoryStream memory=new MemoryStream()){CopyBounded(input,memory,2*1024*1024,DateTime.UtcNow.AddSeconds(30));json=Encoding.UTF8.GetString(memory.ToArray());}
     }
@@ -96,43 +94,7 @@ namespace AeroGuide {
     return new CheckResult(){Message="Could not check updates. Try again when online."};
    }catch(Exception e){return new CheckResult(){Message="Update not available: "+e.Message};}
   }
-  internal static bool IsLauncher(string path){
-   try{
-    if(String.IsNullOrWhiteSpace(path)||!String.Equals(Path.GetExtension(path),".exe",StringComparison.OrdinalIgnoreCase)||!File.Exists(path))return false;
-    var info=new FileInfo(path);if(info.Length<1024||info.Length>MaxAsset||(info.Attributes&FileAttributes.ReparsePoint)!=0)return false;
-    byte[] b=File.ReadAllBytes(path);if(b[0]!=77||b[1]!=90)return false;
-    int pe=BitConverter.ToInt32(b,0x3c);if(pe<0||pe>b.Length-24||BitConverter.ToUInt32(b,pe)!=0x4550||BitConverter.ToUInt16(b,pe+4)!=0x8664)return false;
-    // The known bootstrap contains this ASCII marker in its embedded source.
-    return Encoding.ASCII.GetString(b).IndexOf(Marker,StringComparison.Ordinal)>=0;
-   }catch{return false;}
-  }
-  static string Hash(string path){using(var sha=SHA256.Create())using(var f=File.OpenRead(path))return BitConverter.ToString(sha.ComputeHash(f)).Replace("-","").ToLowerInvariant();}
-  internal static bool Verify(string path,Release release){return new FileInfo(path).Length==release.Size&&String.Equals(Hash(path),release.Digest,StringComparison.OrdinalIgnoreCase)&&IsLauncher(path);}
-  static void Download(Release release,string path){
-   Uri u=new Uri(release.Url);DateTime deadline=DateTime.UtcNow.AddMinutes(3);
-   for(int hop=0;hop<5;hop++){
-    using(HttpWebResponse resp=Request(u,true)){
-     int code=(int)resp.StatusCode;if(code>=300&&code<400){Uri next;if(!Uri.TryCreate(u,resp.Headers["Location"],out next)||!DownloadHost(next))throw new InvalidDataException("Unsafe download redirect.");u=next;continue;}
-     if(code!=200||(resp.ContentLength>=0&&resp.ContentLength!=release.Size))throw new IOException("Unexpected asset size.");
-     using(Stream input=resp.GetResponseStream())using(FileStream output=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None)){CopyBounded(input,output,release.Size,deadline);output.Flush(true);}
-     if(!Verify(path,release))throw new InvalidDataException("Update failed SHA-256 or launcher verification.");return;
-    }
-   }
-   throw new IOException("Too many download redirects.");
-  }
-  internal static string Install(Release release,string launcher){
-   if(release==null||release.Version<=new Version(Current)||!IsLauncher(launcher))throw new InvalidOperationException("Start from your extracted AeroGuide.exe to install updates.");
-   string target=Path.GetFullPath(launcher),dir=Path.GetDirectoryName(target);
-   string stage=Path.Combine(dir,".AeroGuide-update-"+Guid.NewGuid().ToString("N")+".exe");
-   string backup=Path.Combine(dir,Path.GetFileNameWithoutExtension(target)+".previous-"+Current+"-"+DateTime.UtcNow.ToString("yyyyMMddHHmmss",CultureInfo.InvariantCulture)+"-"+Guid.NewGuid().ToString("N").Substring(0,8)+".exe");
-   try{
-    Download(release,stage);
-    // Verify again immediately before an atomic same-directory replacement.
-    if(!IsLauncher(target)||!Verify(stage,release))throw new InvalidDataException("Update verification failed.");
-    File.Replace(stage,target,backup,true);
-    return backup;
-   }finally{try{if(File.Exists(stage))File.Delete(stage);}catch{}}
-  }
+
  }
  public class Game {
   public string Id, Name, Folder;
@@ -227,15 +189,14 @@ namespace AeroGuide {
   [DllImport("user32.dll")]static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")]static extern bool SetProcessDpiAwarenessContext(IntPtr context);
   [STAThread]static void Main(string[] args){
-   string launcher=args.Length==2&&args[0]=="--launcher"?args[1]:"",relaunch=null;
    bool fresh;using(Mutex mutex=new Mutex(true,"AeroGuide-v1-SingleInstance",out fresh)){
     if(!fresh){MessageBox.Show("AeroGuide is already open.","AeroGuide");return;}
     try{try{if(!SetProcessDpiAwarenessContext(new IntPtr(-4)))SetProcessDPIAware();}catch{SetProcessDPIAware();}Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
-     using(Dashboard dashboard=new Dashboard(launcher)){Application.Run(dashboard);relaunch=dashboard.RestartLauncher;}
+     using(Dashboard dashboard=new Dashboard()){Application.Run(dashboard);}
     }catch(Exception e){MessageBox.Show(e.ToString(),"AeroGuide could not start",MessageBoxButtons.OK,MessageBoxIcon.Error);}
     finally{mutex.ReleaseMutex();}
    }
-   if(!String.IsNullOrEmpty(relaunch)){try{Process.Start(new ProcessStartInfo(relaunch){UseShellExecute=true,WorkingDirectory=Path.GetDirectoryName(relaunch)});}catch(Exception e){MessageBox.Show("The update is installed. Open AeroGuide.exe to start it. "+e.Message,"AeroGuide");}}
+
   }
  }
  class Artwork:IDisposable {
@@ -438,89 +399,22 @@ namespace AeroGuide {
    return art;
   }
  }
- // The app intentionally has no compile-time dependency on the WebView2 SDK.
- // The official pinned SDK is installed only when the user enables the guide pane.
- // The browser engine is the Microsoft-managed Evergreen WebView2 Runtime.
+ // The verified Microsoft WebView2 SDK is shipped as ordinary build-time dependencies.
+ // AeroGuide never installs executable components, recompiles itself, or copies DLLs from old versions.
  static class GuideSdk {
   public const string Version="1.0.3719.77";
   public const string RuntimeUrl="https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download";
   static readonly string Base=AppDomain.CurrentDomain.BaseDirectory;
-  static readonly string[] Managed={"Microsoft.Web.WebView2.Core.dll","Microsoft.Web.WebView2.WinForms.dll"};
-  static string NativePath{get{return Path.Combine(Base,"WebView2Loader.dll");}}
-  static string RuntimeNativePath{get{return Path.Combine(Base,"runtimes","win-x64","native","WebView2Loader.dll");}}
   public static bool Ready(){
-   return Managed.All(n=>File.Exists(Path.Combine(Base,n)))&&File.Exists(NativePath);
-  }
-  public static void TryReusePrevious(){
-   if(Ready())return;
-   try{
-    string previous=Path.Combine(Store.Root,"bin-v5.1");
-    if(!Managed.All(n=>File.Exists(Path.Combine(previous,n)))||!File.Exists(Path.Combine(previous,"WebView2Loader.dll")))previous=Path.Combine(Store.Root,"bin-v5");
-    if(!Managed.All(n=>File.Exists(Path.Combine(previous,n)))||!File.Exists(Path.Combine(previous,"WebView2Loader.dll")))previous=Path.Combine(Store.Root,"bin-v4");
-    if(!Managed.All(n=>File.Exists(Path.Combine(previous,n)))||!File.Exists(Path.Combine(previous,"WebView2Loader.dll")))previous=Path.Combine(Store.Root,"bin-v3");
-    if(previous.Equals(Base.TrimEnd('\\'),StringComparison.OrdinalIgnoreCase))return;
-    if(!Managed.All(n=>File.Exists(Path.Combine(previous,n)))||!File.Exists(Path.Combine(previous,"WebView2Loader.dll")))return;
-    foreach(string file in Managed)if(AssemblyName.GetAssemblyName(Path.Combine(previous,file)).Name!=Path.GetFileNameWithoutExtension(file))return;
-    Directory.CreateDirectory(Path.GetDirectoryName(RuntimeNativePath));
-    foreach(string file in Managed)File.Copy(Path.Combine(previous,file),Path.Combine(Base,file),true);
-    File.Copy(Path.Combine(previous,"WebView2Loader.dll"),RuntimeNativePath,true);
-    File.Copy(Path.Combine(previous,"WebView2Loader.dll"),NativePath,true);
-   }catch{}
-  }
-  static MemoryStream Download(){
-   string url="https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/"+Version+"/microsoft.web.webview2."+Version+".nupkg";
-   ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
-   HttpWebRequest request=(HttpWebRequest)WebRequest.Create(url);request.Timeout=45000;request.ReadWriteTimeout=45000;request.AllowAutoRedirect=false;request.UserAgent="AeroGuide/5.0";
-   MemoryStream output=new MemoryStream();
-   try{using(WebResponse response=request.GetResponse())using(Stream stream=response.GetResponseStream()){
-    if(response.ContentLength>100*1024*1024)throw new IOException("WebView2 SDK package is unexpectedly large.");
-    byte[] bytes=new byte[32768];int n;while((n=stream.Read(bytes,0,bytes.Length))>0){
-     if(output.Length+n>100*1024*1024)throw new IOException("WebView2 SDK package is unexpectedly large.");output.Write(bytes,0,n);
-    }
-   }output.Position=0;return output;}catch{output.Dispose();throw;}
-  }
-  static ZipArchiveEntry FindManaged(ZipArchive z,string file){
-   string[] folders={"lib/net462/","lib_manual/net462/","lib/net48/","lib_manual/net48/","lib/net472/","lib_manual/net472/","lib/net45/","lib_manual/net45/"};
-   foreach(string prefix in folders){var e=z.Entries.FirstOrDefault(x=>x.FullName.Replace('\\','/').Equals(prefix+file,StringComparison.OrdinalIgnoreCase));if(e!=null)return e;}
-   return null;
-  }
-  static ZipArchiveEntry FindNative(ZipArchive z){
-   string[] paths={"runtimes/win-x64/native/WebView2Loader.dll","build/native/x64/WebView2Loader.dll"};
-   foreach(string path in paths){var e=z.Entries.FirstOrDefault(x=>x.FullName.Replace('\\','/').Equals(path,StringComparison.OrdinalIgnoreCase));if(e!=null)return e;}
-   return null;
-  }
-  static void Extract(ZipArchiveEntry entry,string path){
-   if(entry==null||entry.Length<1024||entry.Length>30*1024*1024)throw new IOException("The official SDK package does not contain the expected x64/.NET Framework files.");
-   using(Stream source=entry.Open())using(FileStream output=new FileStream(path,FileMode.Create,FileAccess.Write,FileShare.None))source.CopyTo(output);
-   using(FileStream f=File.OpenRead(path)){if(f.ReadByte()!=77||f.ReadByte()!=90)throw new IOException("Unexpected SDK binary format.");}
-  }
-  public static void Install(){
-   if(Ready())return;
-   string staging=Path.Combine(Base,"webview2-staging-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(staging);
-   try{
-    using(MemoryStream download=Download())using(ZipArchive zip=new ZipArchive(download,ZipArchiveMode.Read)){
-     foreach(string file in Managed){
-      string output=Path.Combine(staging,file);Extract(FindManaged(zip,file),output);
-      if(!AssemblyName.GetAssemblyName(output).Name.Equals(Path.GetFileNameWithoutExtension(file),StringComparison.Ordinal))throw new IOException("Unexpected WebView2 assembly identity.");
-     }
-     Extract(FindNative(zip),Path.Combine(staging,"WebView2Loader.dll"));
-    }
-    // Copy exact allowlisted package files only. No scripts or arbitrary ZIP paths are extracted.
-    Directory.CreateDirectory(Path.GetDirectoryName(RuntimeNativePath));
-    foreach(string file in Managed)File.Copy(Path.Combine(staging,file),Path.Combine(Base,file),true);
-    File.Copy(Path.Combine(staging,"WebView2Loader.dll"),RuntimeNativePath,true);
-    File.Copy(Path.Combine(staging,"WebView2Loader.dll"),NativePath,true);
-   }finally{try{Directory.Delete(staging,true);}catch{}}
+   return new[]{"Microsoft.Web.WebView2.Core.dll","Microsoft.Web.WebView2.WinForms.dll","WebView2Loader.dll"}.All(n=>File.Exists(Path.Combine(Base,n)));
   }
   public static Type LoadControlType(){
-   if(!Ready())throw new InvalidOperationException("The WebView2 SDK has not been installed.");
-   Assembly.LoadFrom(Path.Combine(Base,Managed[0]));
-   Assembly forms=Assembly.LoadFrom(Path.Combine(Base,Managed[1]));
-   return forms.GetType("Microsoft.Web.WebView2.WinForms.WebView2",true);
+   if(!Ready())throw new InvalidOperationException("Extract the complete official AeroGuide package, including the WebView2 DLLs.");
+   return typeof(Microsoft.Web.WebView2.WinForms.WebView2);
   }
  }
  class Hit {public RectangleF Rect;public Action Action;public Hit(RectangleF r,Action a){Rect=r;Action=a;}}
- // The original AeroGuide mark is embedded in the core source so it survives moving the launcher.
+ // The original AeroGuide mark is embedded for the window header and icon.
  static class Brand {
   public const string IconData =
    "AAABAAEAQEAAAAEAIAAoQgAAFgAAACgAAABAAAAAgAAAAAEAIAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
@@ -714,19 +608,17 @@ namespace AeroGuide {
    "AAAAAAA//gAAAAAAAH//gAAAAAAB///gAAAAAAf///////////8=";
  }
  class Dashboard:Form {
-  readonly string launcherPath;
   DateTime nextUpdateCheck=DateTime.UtcNow.AddSeconds(8);
   ReleaseUpdater.Release pendingUpdate;
-  bool checkingUpdate=false,installingUpdate=false;
+  bool checkingUpdate=false;
   string updateMessage="Update check pending";
-  public string RestartLauncher {get;private set;}
   void ToggleAutoUpdates(){
    settings.AutoUpdate=!settings.AutoUpdate;Save();
    if(settings.AutoUpdate){nextUpdateCheck=DateTime.UtcNow;CheckForUpdate(false);}
    Invalidate();
   }
   void CheckForUpdate(bool manual){
-   if(closing||checkingUpdate||installingUpdate)return;
+   if(closing||checkingUpdate)return;
    checkingUpdate=true;nextUpdateCheck=DateTime.UtcNow.AddHours(6);updateMessage="Checking GitHub…";Invalidate();
    ThreadPool.QueueUserWorkItem(_=>{
     ReleaseUpdater.CheckResult result=ReleaseUpdater.Check();
@@ -739,26 +631,11 @@ namespace AeroGuide {
     }));}catch{}
    });
   }
-  void UpdateButton(){if(installingUpdate||checkingUpdate)return;if(pendingUpdate!=null)OfferUpdate();else CheckForUpdate(true);}
+  void UpdateButton(){if(checkingUpdate)return;if(pendingUpdate!=null)OfferUpdate();else CheckForUpdate(true);}
   void OfferUpdate(){
-   if(pendingUpdate==null||installingUpdate)return;
-   ReleaseUpdater.Release release=pendingUpdate;
-   if(!ReleaseUpdater.IsLauncher(launcherPath)){
-    if(MessageBox.Show(this,"Start AeroGuide from the extracted launcher to install updates automatically. Open the official GitHub releases page instead?","AeroGuide updates",MessageBoxButtons.YesNo,MessageBoxIcon.Information)==DialogResult.Yes)Open(ReleaseUpdater.ReleasesPage);
-    return;
-   }
-   if(MessageBox.Show(this,"AeroGuide "+release.Tag+" is available. Download the SHA-256 verified release, keep a backup of this executable, save your settings, and restart AeroGuide? Your running game will stay open.","AeroGuide update",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
-   installingUpdate=true;updateMessage="Downloading and verifying "+release.Tag+"…";Invalidate();
-   ThreadPool.QueueUserWorkItem(_=>{
-    string backup=null,error=null;try{backup=ReleaseUpdater.Install(release,launcherPath);}catch(Exception e){error=e.Message;}
-    if(closing)return;
-    try{BeginInvoke((Action)(()=>{
-     installingUpdate=false;
-     if(backup==null){updateMessage="Update failed: "+error;MessageBox.Show(this,updateMessage+"\r\n\r\nThe current launcher was not replaced. You can download a release manually at:\r\n"+ReleaseUpdater.ReleasesPage,"Update failed",MessageBoxButtons.OK,MessageBoxIcon.Warning);Invalidate();return;}
-     updateMessage="Updated to "+release.Tag+"; restarting…";
-     RestartLauncher=launcherPath;Save();Close();
-    }));}catch{}
-   });
+   if(pendingUpdate==null)return;
+   if(MessageBox.Show(this,"AeroGuide "+pendingUpdate.Tag+" is available. Open the official GitHub release page to download the complete Windows package? Close AeroGuide before switching versions. Your settings and games are unaffected.","AeroGuide update",MessageBoxButtons.YesNo,MessageBoxIcon.Information)==DialogResult.Yes)
+    Open(ReleaseUpdater.ReleasesPage+"/tag/"+pendingUpdate.Tag);
   }
 
   // A circular, touch-driven game-case shelf, using the user's installed Steam titles.
@@ -1105,16 +982,14 @@ namespace AeroGuide {
    if(guideView!=null){try{Controls.Remove(guideView);guideView.Dispose();}catch{}guideView=null;}
    guideCore=null;GuideLayout();Invalidate();
   }
-  async void EnableGuide(bool permitDownload){
+  async void EnableGuide(bool interactive){
    if(guideBusy||guideReady||closing)return;
-   if(!GuideSdk.Ready()&&!permitDownload)return;
    if(!GuideSdk.Ready()){
-    DialogResult answer=MessageBox.Show(this,"Download the official Microsoft WebView2 SDK from NuGet to enable the embedded YouTube browser? This is a one-time app component download. Windows' installed Evergreen WebView2 Runtime is used for playback. No Google account is required for ordinary public guides.","Enable YouTube",MessageBoxButtons.YesNo,MessageBoxIcon.Question);
-    if(answer!=DialogResult.Yes)return;
+    if(interactive)SetGuideFailure("WebView2 files are missing. Extract the complete official AeroGuide ZIP into one folder.");
+    return;
    }
-   guideBusy=true;guideFailure="";guideMessage=GuideSdk.Ready()?"Starting the YouTube browser...":"Downloading the Microsoft WebView2 SDK...";Invalidate();
+   guideBusy=true;guideFailure="";guideMessage="Starting the YouTube browser...";Invalidate();
    try{
-    if(!GuideSdk.Ready())await Task.Run((Action)GuideSdk.Install);
     if(closing||IsDisposed)return;
     guideMessage="Starting the YouTube browser...";Invalidate();
     Type type=GuideSdk.LoadControlType();
@@ -1253,8 +1128,7 @@ namespace AeroGuide {
   ScanResult scan=new ScanResult(); bool scanning=false,full=true,closing=false;string tab="Overview",status="Scanning Steam...",key="",search="";string running="";
   int libPage=0,achPage=0;DateTime lastScan=DateTime.MinValue,lastTick=DateTime.Now,sessionStart=DateTime.Now,lastSave=DateTime.Now;
   LiveData live=null; string liveName="";DateTime lastLive=DateTime.MinValue;float scale=1,ox=0,oy=0;bool busyAch=false;
-  public Dashboard(string launcher){
-   launcherPath=ReleaseUpdater.IsLauncher(launcher)?Path.GetFullPath(launcher):"";
+  public Dashboard(){
    ServicePointManager.DefaultConnectionLimit=12;
    Text="AeroGuide v"+ReleaseUpdater.Current+" | Steam companion";FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;BackColor=bg;ForeColor=white;DoubleBuffered=true;KeyPreview=true;TopMost=settings.Topmost;
    SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.UserPaint|ControlStyles.ResizeRedraw,true);
@@ -1268,7 +1142,7 @@ namespace AeroGuide {
    MouseWheel+=(s,e)=>{PointF p=DesignPoint(e.Location);if(WheelShown&&new RectangleF(868,64,396,250).Contains(p)&&e.Delta!=0)MoveWheel(e.Delta>0?-1:1);};
    wheelTimer.Interval=25;wheelTimer.Tick+=WheelAnimation;wheelTimer.Start();
    KeyDown+=(s,e)=>{if(guideView!=null&&guideView.ContainsFocus)return;if(e.KeyCode==Keys.F11){ToggleFull();e.Handled=true;}if(e.KeyCode==Keys.Escape){if(full)ToggleFull();else Close();e.Handled=true;}};
-   tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{StartScan();MaybeSync(false);GuideSdk.TryReusePrevious();if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>GuideLayout();FormClosing+=(s,e)=>{if(installingUpdate){e.Cancel=true;return;}closing=true;tick.Stop();wheelTimer.Stop();Save();foreach(Bitmap b in wheelCovers.Values)if(b!=null)b.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}foreach(Artwork a in artCache.Values)a.Dispose();};
+   tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{StartScan();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>GuideLayout();FormClosing+=(s,e)=>{closing=true;tick.Stop();wheelTimer.Stop();Save();foreach(Bitmap b in wheelCovers.Values)if(b!=null)b.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}foreach(Artwork a in artCache.Values)a.Dispose();};
   }
   void SelectDisplay(){
    Screen[] screens=Screen.AllScreens;Screen screen=screens.FirstOrDefault(s=>s.DeviceName==settings.Display);
@@ -1366,7 +1240,7 @@ namespace AeroGuide {
    Line(g,border,16,326,1264,326);
    TextAt(g,status,18,332,620,23,11,muted);
    TextAt(g,"F11  Fullscreen   ·   Touch to interact",638,332,325,23,11,muted,false,true);
-   if(pendingUpdate!=null||installingUpdate)DrawButton(g,installingUpdate?"Updating…":"Update "+pendingUpdate.Tag,974,329,166,27,UpdateButton,true);
+   if(pendingUpdate!=null)DrawButton(g,"Update "+pendingUpdate.Tag,974,329,166,27,UpdateButton,true);
    TextAt(g,DateTime.Now.ToString("h:mm tt"),1145,330,117,26,15,white,true,true);
   }
   readonly Dictionary<string,Bitmap> achievementIcons=new Dictionary<string,Bitmap>();
@@ -1512,8 +1386,8 @@ namespace AeroGuide {
    DrawButton(g,"Set account",646,159,200,32,AccountSetup,true);DrawButton(g,"Forget key",854,159,170,32,ForgetKey);DrawButton(g,"Get API key",1032,159,218,32,()=>Open("https://steamcommunity.com/dev/apikey"));
    TextAt(g,"YouTube guide lookup",646,204,320,25,17,white,true);TextAt(g,"Search for guides when a running Steam game changes.",646,229,590,20,13,muted);
    DrawButton(g,settings.AutoGuide?"Auto lookup: ON":"Auto lookup: OFF",646,269,218,32,ToggleAutoGuide,settings.AutoGuide);
-   DrawButton(g,settings.AutoUpdate?"Auto update: ON":"Auto update: OFF",874,269,174,32,ToggleAutoUpdates,settings.AutoUpdate);
-   DrawButton(g,installingUpdate?"Updating…":checkingUpdate?"Checking…":pendingUpdate!=null?"Install "+pendingUpdate.Tag:"Check updates",1058,269,192,32,UpdateButton,pendingUpdate!=null);
+   DrawButton(g,settings.AutoUpdate?"Auto check: ON":"Auto check: OFF",874,269,174,32,ToggleAutoUpdates,settings.AutoUpdate);
+   DrawButton(g,checkingUpdate?"Checking…":pendingUpdate!=null?"Get "+pendingUpdate.Tag:"Check updates",1058,269,192,32,UpdateButton,pendingUpdate!=null);
    TextAt(g,"v"+ReleaseUpdater.Current+"  ·  "+updateMessage,646,251,602,16,10,muted);
   }
   string Prompt(string title,string label,string value,bool multi,bool secret=false){
