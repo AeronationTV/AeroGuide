@@ -38,7 +38,7 @@ namespace AeroGuide {
  }
  // Trusted update channel: no API key, cookies, arbitrary mirrors or user-supplied URLs.
  static class ReleaseUpdater {
-  public const string Current="5.3.0";
+  public const string Current="5.3.1";
   public const string Repository="AeronationTV/AeroGuide";
   public const string ReleasesPage="https://github.com/"+Repository+"/releases";
   const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
@@ -202,6 +202,55 @@ namespace AeroGuide {
  class Artwork:IDisposable {
   public Bitmap Cover,Hero;public Color Accent;
   public void Dispose(){if(Cover!=null)Cover.Dispose();if(Hero!=null)Hero.Dispose();}
+ }
+ // A single panoramic artwork scene is composited once per selected game.
+ // Repaint only the needed crop during the animated case-wheel updates.
+ static class ArtworkScene {
+  public const int Width=2560,Height=720;
+  internal static RectangleF CoverSource(int iw,int ih,float w,float h){
+   if(iw<=0||ih<=0||w<=0||h<=0)return RectangleF.Empty;
+   float scale=Math.Max(w/iw,h/ih);
+   float sw=Math.Min(iw,w/scale),sh=Math.Min(ih,h/scale);
+   return new RectangleF((iw-sw)/2,(ih-sh)/2,sw,sh);
+  }
+  internal static void Crop(Graphics g,Image image,RectangleF dest){
+   if(image==null||dest.Width<=0||dest.Height<=0)return;
+   RectangleF source=CoverSource(image.Width,image.Height,dest.Width,dest.Height);
+   g.DrawImage(image,dest,source,GraphicsUnit.Pixel);
+  }
+  internal static Color Mix(Color a,Color b,float p){
+   return Color.FromArgb((int)(a.R*(1-p)+b.R*p),(int)(a.G*(1-p)+b.G*p),(int)(a.B*(1-p)+b.B*p));
+  }
+  internal static Bitmap Render(Bitmap hero,Bitmap cover,Color bg,Color accent){
+   Bitmap canvas=new Bitmap(Width,Height,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+   try{
+    using(Graphics g=Graphics.FromImage(canvas)){
+     g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+     RectangleF all=new RectangleF(0,0,Width,Height);
+     using(var tint=new LinearGradientBrush(all,Mix(bg,accent,0.18f),bg,0f))g.FillRectangle(tint,all);
+     Bitmap art=hero??cover;
+     if(art!=null){
+      // Cover-crop, never stretch. Portrait-only artwork serves as an ambient crop;
+      // the existing physical case and cover tiles still show the uncropped image.
+      Crop(g,art,all);
+      using(var dark=new SolidBrush(Color.FromArgb(118,bg)))g.FillRectangle(dark,all);
+      using(var shade=new LinearGradientBrush(all,Color.FromArgb(156,bg),Color.FromArgb(20,bg),0f))g.FillRectangle(shade,all);
+      using(var top=new LinearGradientBrush(all,Color.FromArgb(15,bg),Color.FromArgb(135,bg),90f))g.FillRectangle(top,all);
+      using(var tint=new SolidBrush(Color.FromArgb(20,accent)))g.FillRectangle(tint,all);
+     }
+    }
+    return canvas;
+   }catch{canvas.Dispose();throw;}
+  }
+  // A readable, continuous dark film behind navigation and footer.
+  internal static void Chrome(Graphics g,RectangleF area,Color bg,bool footer){
+   using(var shade=new LinearGradientBrush(area,Color.FromArgb(footer?135:187,bg),Color.FromArgb(footer?192:72,bg),0f))
+    g.FillRectangle(shade,area);
+  }
+  // Reuse the same design coordinate source rectangle for partial repaints.
+  internal static RectangleF PixelSource(RectangleF design){
+   return new RectangleF(design.X*2,design.Y*2,design.Width*2,design.Height*2);
+  }
  }
  static class SteamArtwork {
   static Bitmap Decode(Stream stream){
@@ -893,8 +942,9 @@ namespace AeroGuide {
   void LaunchWheelGame(){Game gm=WheelFocus;if(gm!=null&&SteamId(gm.Id)){Choose(gm.Id,false);settings.AutoFollow=true;Save();Open("steam://rungameid/"+gm.Id);status="Launching "+gm.Name+" through Steam…";}}
   void PaintWheel(Graphics g){
    Panel(g,868,64,396,250);DrawLabel(g,"GAME CASES",882,73,176);TextAt(g,wheelGames.Count+" installed",1065,72,184,23,11,muted,true,true);
-   if(wheelGames.Count==0){TextAt(g,"No installed Steam games found",882,125,368,42,18,white,true,true);TextAt(g,"Open Steam, rescan your library, or choose a saved profile.",892,169,348,47,13,muted,false,true,true);DrawButton(g,"Open library",882,273,368,29,()=>SetTab("Library"),true);return;}
+   if(wheelGames.Count==0){TextAt(g,"No installed Steam games found",882,125,368,42,18,white,true,true);TextAt(g,"Open Steam, rescan your library, or choose a saved profile.",892,169,348,47,13,muted,false,true,true);ArtworkPocket(g,SceneImage,882,219,368,47,0.22f);DrawButton(g,"Open library",882,273,368,29,()=>SetTab("Library"),true);return;}
    Rect(g,Mix(bg,cyan,0.045f),882,96,368,137,8);
+   ArtworkPocket(g,SceneImage,882,96,368,137,0.36f);
    // A softly lit curved display rail gives the cases a distinct dashboard style.
    using(Pen rail=new Pen(Mix(border,cyan,0.25f),1.2f))g.DrawArc(rail,914,194,306,47,180,180);
    wheelHits.Clear();GraphicsState state=g.Save();g.SetClip(new RectangleF(915,97,302,136),CombineMode.Intersect);
@@ -1067,6 +1117,7 @@ namespace AeroGuide {
    DrawButton(g,"Game guides",right-327,70,86,30,()=>GuideNavigate(GuideSearchUrl(GameGuideQuery())),true);
    if(guideReady)return;
    Rect(g,Color.FromArgb(15,19,25),x+8,107,w-16,199,7);
+   ArtworkPocket(g,SceneImage,x+8,107,w-16,199,0.75f);
    string title=guideBusy?"Setting up YouTube":guideFailure!=""?"YouTube setup failed":"YouTube game guides";
    TextAt(g,title,x+23,120,w-46,34,21,white,true,true);
    TextAt(g,guideMessage,x+25,157,w-50,69,13,muted,false,true,true);
@@ -1093,6 +1144,48 @@ namespace AeroGuide {
   readonly Dictionary<string,Dictionary<string,Achievement>> schemas=new Dictionary<string,Dictionary<string,Achievement>>();
   string filter="All",artFor="";int accountGeneration=0,overviewAchPage=0;
   Artwork CurrentArt{get{Artwork a;return artCache.TryGetValue(settings.Selected??"",out a)?a:null;}}
+  Bitmap panorama=null;Artwork panoramaArt=null;string panoramaId=null;Color panoramaAccent=Color.Empty;
+  readonly Dictionary<string,Bitmap> pocketRasters=new Dictionary<string,Bitmap>();
+  void ClearPocketRasters(){foreach(Bitmap b in pocketRasters.Values)b.Dispose();pocketRasters.Clear();}
+  Bitmap SceneImage{get{Artwork a=CurrentArt;return a==null?null:(a.Hero??a.Cover);}}
+  void EnsurePanorama(){
+   string id=settings.Selected??"";Artwork a=CurrentArt;
+   if(panorama!=null&&panoramaId==id&&Object.ReferenceEquals(panoramaArt,a)&&panoramaAccent==cyan)return;
+   Bitmap next=null;
+   try{next=ArtworkScene.Render(a==null?null:a.Hero,a==null?null:a.Cover,bg,cyan);}catch{}
+   if(panorama!=null)panorama.Dispose();ClearPocketRasters();
+   panorama=next;panoramaArt=a;panoramaId=id;panoramaAccent=cyan;
+  }
+  void PaintBackground(Graphics g,RectangleF area){
+   EnsurePanorama();
+   if(panorama!=null)g.DrawImage(panorama,area,ArtworkScene.PixelSource(area),GraphicsUnit.Pixel);
+   else {using(var fade=new LinearGradientBrush(new RectangleF(0,0,1280,360),Mix(bg,cyan,0.14f),bg,0f))g.FillRectangle(fade,area);}
+  }
+  // Real game art for empty content pockets and the shelf. Every pocket is clipped
+  // to its own rounded outline; controls and native WebView2 remain separate.
+  void ArtworkPocket(Graphics g,Bitmap image,float x,float y,float w,float h,float dim,bool fade=true){
+   if(image==null||w<12||h<12)return;
+   RectangleF area=new RectangleF(x,y,w,h);
+   // Cache only lightweight, bounded crops of the current artwork. In particular
+   // the 20 fps wheel shimmer does not resample the full-size Steam asset.
+   int pw=Math.Max(1,(int)Math.Round(w*2)),ph=Math.Max(1,(int)Math.Round(h*2));
+   string id=pw+"x"+ph+":"+dim.ToString("F2",CultureInfo.InvariantCulture)+":"+fade;Bitmap raster;
+   if(!pocketRasters.TryGetValue(id,out raster)){
+    raster=new Bitmap(pw,ph,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+    try{using(Graphics r=Graphics.FromImage(raster)){
+     RectangleF local=new RectangleF(0,0,pw,ph);r.InterpolationMode=InterpolationMode.HighQualityBicubic;
+     ArtworkScene.Crop(r,image,local);
+     using(var shade=new SolidBrush(Color.FromArgb((int)(Math.Max(0,Math.Min(1,dim))*255),bg)))r.FillRectangle(shade,local);
+     if(fade)using(var gradient=new LinearGradientBrush(local,Color.FromArgb(4,bg),Color.FromArgb(130,bg),90f))r.FillRectangle(gradient,local);
+    }}catch{raster.Dispose();return;}
+    if(pocketRasters.Count>=16){string old=pocketRasters.Keys.First();pocketRasters[old].Dispose();pocketRasters.Remove(old);}
+    pocketRasters[id]=raster;
+   }
+   GraphicsState saved=g.Save();
+   try{using(GraphicsPath clip=Round(x,y,w,h,6)){g.SetClip(clip,CombineMode.Intersect);g.DrawImage(raster,area);}}
+   finally{g.Restore(saved);}
+   Outline(g,Color.FromArgb(145,Mix(border,cyan,0.34f)),x,y,w,h,6);
+  }
   Color Mix(Color a,Color b,float t){return Color.FromArgb((int)(a.R*(1-t)+b.R*t),(int)(a.G*(1-t)+b.G*t),(int)(a.B*(1-t)+b.B*t));}
   void SetTheme(){
    string id=settings.Selected??"";if(id==artFor&&CurrentArt!=null)return;artFor=id;Artwork a=CurrentArt;
@@ -1120,11 +1213,6 @@ namespace AeroGuide {
    if(image==null)return;float ratio=crop?Math.Max(w/image.Width,h/image.Height):Math.Min(w/image.Width,h/image.Height);
    GraphicsState state=g.Save();using(GraphicsPath path=Round(x,y,w,h,6)){g.SetClip(path);g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.DrawImage(image,x+(w-image.Width*ratio)/2,y+(h-image.Height*ratio)/2,image.Width*ratio,image.Height*ratio);}g.Restore(state);
   }
-  void ArtworkHeader(Graphics g){
-   Artwork a=CurrentArt;if(a==null)return;Bitmap img=a.Hero??a.Cover;if(img==null)return;
-   PaintArt(g,img,745,4,366,45,true);
-   using(LinearGradientBrush sh=new LinearGradientBrush(new RectangleF(745,4,366,45),Color.FromArgb(235,bg),Color.FromArgb(142,bg),0f))g.FillRectangle(sh,745,4,366,45);
-  }
   ScanResult scan=new ScanResult(); bool scanning=false,full=true,closing=false;string tab="Overview",status="Scanning Steam...",key="",search="";string running="";
   int libPage=0,achPage=0;DateTime lastScan=DateTime.MinValue,lastTick=DateTime.Now,sessionStart=DateTime.Now,lastSave=DateTime.Now;
   LiveData live=null; string liveName="";DateTime lastLive=DateTime.MinValue;float scale=1,ox=0,oy=0;bool busyAch=false;
@@ -1142,7 +1230,7 @@ namespace AeroGuide {
    MouseWheel+=(s,e)=>{PointF p=DesignPoint(e.Location);if(WheelShown&&new RectangleF(868,64,396,250).Contains(p)&&e.Delta!=0)MoveWheel(e.Delta>0?-1:1);};
    wheelTimer.Interval=25;wheelTimer.Tick+=WheelAnimation;wheelTimer.Start();
    KeyDown+=(s,e)=>{if(guideView!=null&&guideView.ContainsFocus)return;if(e.KeyCode==Keys.F11){ToggleFull();e.Handled=true;}if(e.KeyCode==Keys.Escape){if(full)ToggleFull();else Close();e.Handled=true;}};
-   tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{StartScan();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>GuideLayout();FormClosing+=(s,e)=>{closing=true;tick.Stop();wheelTimer.Stop();Save();foreach(Bitmap b in wheelCovers.Values)if(b!=null)b.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}foreach(Artwork a in artCache.Values)a.Dispose();};
+   tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{StartScan();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>GuideLayout();FormClosing+=(s,e)=>{closing=true;tick.Stop();wheelTimer.Stop();Save();foreach(Bitmap b in wheelCovers.Values)if(b!=null)b.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(panorama!=null){panorama.Dispose();panorama=null;}ClearPocketRasters();foreach(Artwork a in artCache.Values)a.Dispose();};
   }
   void SelectDisplay(){
    Screen[] screens=Screen.AllScreens;Screen screen=screens.FirstOrDefault(s=>s.DeviceName==settings.Display);
@@ -1208,7 +1296,7 @@ namespace AeroGuide {
    Rect(g,primary?Mix(panel,cyan,0.12f):ColorTranslator.FromHtml("#1B2A37"),x,y,w,h,6);Outline(g,primary?cyan:border,x,y,w,h,6);
    TextAt(g,t,x+3,y,w-6,h,12,primary?cyan:white,true,true);HitBox(new RectangleF(x,y,w,h),a);
   }
-  void Panel(Graphics g,float x,float y,float w,float h){Rect(g,Mix(panel,cyan,0.025f),x,y,w,h,10);Outline(g,Mix(border,cyan,0.12f),x,y,w,h,10);}
+  void Panel(Graphics g,float x,float y,float w,float h){Rect(g,Color.FromArgb(SceneImage==null?255:207,Mix(panel,cyan,0.035f)),x,y,w,h,10);Outline(g,Mix(border,cyan,0.22f),x,y,w,h,10);}
   void DrawLabel(Graphics g,string t,float x,float y,float w){TextAt(g,t,x,y,w,20,11,muted,true);}
   void Bar(Graphics g,float x,float y,float w,int done,int total,Color color){Rect(g,ColorTranslator.FromHtml("#20313E"),x,y,w,6,3);if(total>0&&done>0)Rect(g,color,x,y,w*Math.Min(1,done/(float)total),6,3);}
   void SetTab(string s){if(wheelDragging){wheelDragging=false;Capture=false;wheelTarget=Math.Round(wheelPosition);}tab=s;GuideLayout();if(WheelShown){ResetWheelIdle();EnsureWheelImages();}Invalidate();}
@@ -1219,11 +1307,14 @@ namespace AeroGuide {
    Rectangle clip=e.ClipRectangle;
    if(WheelShown&&clip.Left>=Math.Floor(ox+868*scale)-1&&clip.Top>=Math.Floor(oy+64*scale)-1&&clip.Right<=Math.Ceiling(ox+1264*scale)+4&&clip.Bottom<=Math.Ceiling(oy+314*scale)+4){
     hits.RemoveAll(h=>h.Rect.Left>=868&&h.Rect.Top>=64&&h.Rect.Bottom<=314);
-    using(LinearGradientBrush shelf=new LinearGradientBrush(new RectangleF(0,0,1280,360),Mix(bg,cyan,0.12f),bg,0f))g.FillRectangle(shelf,868,64,396,250);
+    // Restore the same panorama in the few-pixel invalidation margin as well.
+    PaintBackground(g,new RectangleF(0,0,1280,360));
     PaintWheel(g);return;
    }
    hits.Clear();
-   using(LinearGradientBrush b=new LinearGradientBrush(new RectangleF(0,0,1280,360),Mix(bg,cyan,0.12f),bg,0f))g.FillRectangle(b,0,0,1280,360);
+   PaintBackground(g,new RectangleF(0,0,1280,360));
+   ArtworkScene.Chrome(g,new RectangleF(0,0,1280,55),bg,false);
+   ArtworkScene.Chrome(g,new RectangleF(0,326,1280,34),bg,true);
    // Brand and navigation
    if(brandLogo!=null){PaintArt(g,brandLogo,15,8,38,38,false);}else{Rect(g,cyan,19,13,4,28,2);}
    TextAt(g,"AEROGUIDE",57,8,120,26,19,white,true);TextAt(g,"STEAM COMPANION",58,32,118,13,9,muted,true);
@@ -1233,7 +1324,7 @@ namespace AeroGuide {
     TextAt(g,t,tx,12,w,32,13,on?cyan:muted,true,true);HitBox(new RectangleF(tx,12,w,32),()=>SetTab(tt));tx+=w+5;}
    bool active=running!=""&&settings.Selected==running;
    Rect(g,active?green:gold,602,24,8,8,4);TextAt(g,active?"GAME RUNNING":settings.AutoFollow?"AUTO FOLLOW":"PINNED GAME",617,13,132,31,11,active?green:gold,true);HitBox(new RectangleF(602,12,143,32),()=>{settings.AutoFollow=!settings.AutoFollow;if(settings.AutoFollow&&running!="")Choose(running,false);Save();});
-   ArtworkHeader(g);Artwork headerArt=CurrentArt;bool hasCover=headerArt!=null&&headerArt.Cover!=null;if(hasCover)PaintArt(g,headerArt.Cover,748,6,28,42,false);TextAt(g,NameFor(settings.Selected),hasCover?782:750,9,hasCover?328:360,37,19,white,true);
+   Artwork headerArt=CurrentArt;bool hasCover=headerArt!=null&&headerArt.Cover!=null;if(hasCover)PaintArt(g,headerArt.Cover,748,6,28,42,false);TextAt(g,NameFor(settings.Selected),hasCover?782:750,9,hasCover?328:360,37,19,white,true);
    DrawButton(g,full?"Window":"Fullscreen",1115,12,95,32,ToggleFull);DrawButton(g,"×",1220,12,43,32,Close);
    Line(g,border,16,54,1264,54);
    if(tab=="Overview")PaintOverview(g);else if(tab=="Library")PaintLibrary(g);else if(tab=="Achievements")PaintAchievements(g);else if(tab=="Intel")PaintIntel(g);else PaintSettings(g);
@@ -1295,7 +1386,8 @@ namespace AeroGuide {
     string title=!ready?"Choose a Steam game":!connected?"Connect achievements":busyAch?"Syncing Steam…":"Waiting for Steam";
     TextAt(g,title,30,102,364,36,22,white,true);
     string detail=!ready?"Steam achievement progress appears here when a game with an App ID is selected.":!connected?"Connect your Steam account and personal Web API key once to sync unlocked achievements.":st??"Achievement data will refresh automatically.";
-    TextAt(g,detail,30,146,364,75,14,muted,false,false,true);
+    TextAt(g,detail,30,142,364,70,14,muted,false,false,true);
+    ArtworkPocket(g,SceneImage,30,215,364,49,0.17f);
     DrawButton(g,!ready?"Library":!connected?"Connect Steam":"Sync now",30,274,176,28,!ready?(Action)(()=>SetTab("Library")):!connected?(Action)AccountSetup:(Action)SyncAchievements,true);
     DrawButton(g,"Achievements",214,274,180,28,()=>SetTab("Achievements"));return;
    }
@@ -1304,10 +1396,12 @@ namespace AeroGuide {
    TextAt(g,a.Count==0?"—":(done*100/a.Count)+"%",324,103,70,35,22,cyan,true,true);
    Bar(g,30,146,364,done,a.Count,cyan);
    string small=st??(remaining+" remaining");TextAt(g,small,30,154,364,19,10,muted);
-   if(a.Count==0)TextAt(g,"Steam returned no achievements for this title.",30,175,364,65,14,muted,false,true,true);
+   if(a.Count==0){TextAt(g,"Steam returned no achievements for this title.",30,175,364,35,14,muted,false,true,true);ArtworkPocket(g,SceneImage,30,213,364,51,0.18f);}
    else{
     overviewAchPage=Math.Max(0,Math.Min(overviewAchPage,Math.Max(0,(a.Count-1)/3)));
-    for(int i=0;i<3&&i+overviewAchPage*3<a.Count;i++)AchievementRow(g,a[overviewAchPage*3+i],30,174+i*31,364,29);
+    int shown=Math.Min(3,a.Count-overviewAchPage*3);
+    for(int i=0;i<shown;i++)AchievementRow(g,a[overviewAchPage*3+i],30,174+i*31,364,29);
+    if(shown<3)ArtworkPocket(g,SceneImage,30,174+shown*31,364,90-shown*31,0.22f);
    }
    DrawButton(g,"View all",30,274,115,28,()=>SetTab("Achievements"),true);DrawButton(g,"Sync",151,274,82,28,SyncAchievements);
    DrawButton(g,"‹",241,274,70,28,()=>{overviewAchPage=Math.Max(0,overviewAchPage-1);});DrawButton(g,"›",319,274,75,28,()=>{overviewAchPage++;});
@@ -1338,6 +1432,7 @@ namespace AeroGuide {
    DrawButton(g,"Achievement guide",908,222,165,34,()=>OpenGuides("achievements"));
    DrawButton(g,"Achievement page",1081,222,169,34,OpenAchievementPage);
    DrawButton(g,"YouTube game guides",422,268,250,32,()=>{SetTab("Overview");GuideNavigate(GuideSearchUrl(GameGuideQuery()));},true);
+   ArtworkPocket(g,SceneImage,682,264,568,38,0.12f);
   }
   void PaintLibrary(Graphics g){
    Panel(g,16,64,1248,250);
@@ -1356,6 +1451,11 @@ namespace AeroGuide {
     TextAt(g,gm.Name,x+9,y+3,220,25,14,white,true);TextAt(g,gm.Id==running?"RUNNING":gm.Folder!=""?"Installed · "+gm.Id:"Saved profile",x+9,y+28,220,19,11,gm.Id==running?green:muted);
     HitBox(new RectangleF(x,y,237,52),()=>{Choose(gm.Id,true);SetTab("Overview");});
    }
+   int shown=Math.Min(10,Math.Max(0,list.Count-libPage*10));
+   if(shown>0)for(int row=0;row<2;row++){
+    int occupied=Math.Max(0,Math.Min(5,shown-row*5));int remaining=5-occupied;
+    if(remaining>0)ArtworkPocket(g,SceneImage,30+occupied*245,146+row*60,remaining*245-8,52,0.20f);
+   }
    TextAt(g,"Page "+(libPage+1)+" / "+Math.Max(1,(list.Count+9)/10),30,276,200,25,12,muted);
    DrawButton(g,"‹ Previous",960,271,135,31,()=>{libPage=Math.Max(0,libPage-1);});DrawButton(g,"Next ›",1104,271,145,31,()=>{libPage++;});
   }
@@ -1364,13 +1464,20 @@ namespace AeroGuide {
    List<Achievement> all;achievements.TryGetValue(settings.Selected??"",out all);string st;achievementStatus.TryGetValue(settings.Selected??"",out st);
    int done=all==null?0:all.Count(x=>x.Done);TextAt(g,all==null?"Not synced":all.Count==0?"No achievements reported":done+" / "+all.Count+" unlocked",30,101,455,35,24,white,true);
    DrawButton(g,key==""?"Connect Steam":"Sync now",824,78,137,35,key==""?(Action)AccountSetup:(Action)SyncAchievements,true);DrawButton(g,"Account setup",969,78,137,35,AccountSetup);DrawButton(g,"Steam page",1114,78,135,35,OpenAchievementPage);
-   if(all==null){TextAt(g,st??"Connect your Steam Web API key and SteamID64 to automatically sync achievement progress.",30,150,1215,74,16,muted,false,true,true);return;}
+   if(all==null){bool hasArt=SceneImage!=null;TextAt(g,st??"Connect your Steam Web API key and SteamID64 to automatically sync achievement progress.",30,150,hasArt?635:1215,112,16,muted,false,true,true);if(hasArt)ArtworkPocket(g,SceneImage,685,135,564,165,0.16f);return;}
    string[] filters={"All","Locked","Unlocked"};for(int j=0;j<3;j++){string f=filters[j];DrawButton(g,f,510+j*100,102,94,30,()=>{filter=f;achPage=0;},filter==f);}
    Bar(g,30,140,1219,done,all.Count,cyan);
    List<Achievement> a=all.Where(x=>filter=="All"||(filter=="Locked"&&!x.Done)||(filter=="Unlocked"&&x.Done)).ToList();
    achPage=Math.Max(0,Math.Min(achPage,Math.Max(0,(a.Count-1)/8)));
    for(int i=0;i<8&&i+achPage*8<a.Count;i++){Achievement ac=a[i+achPage*8];float x=30+(i%4)*306,y=155+(i/4)*54;AchievementRow(g,ac,x,y,298,46);}
-   if(a.Count==0)TextAt(g,"No achievements match this filter.",30,157,1218,96,16,muted,false,true);
+   int shown=Math.Min(8,Math.Max(0,a.Count-achPage*8));
+   if(shown==0){
+    bool hasArt=SceneImage!=null;TextAt(g,"No achievements match this filter.",30,157,hasArt?635:1218,96,16,muted,false,true);
+    if(hasArt)ArtworkPocket(g,SceneImage,685,155,564,100,0.17f);
+   }else for(int row=0;row<2;row++){
+    int occupied=Math.Max(0,Math.Min(4,shown-row*4));int remaining=4-occupied;
+    if(remaining>0)ArtworkPocket(g,SceneImage,30+occupied*306,155+row*54,remaining*306-8,46,0.22f);
+   }
    TextAt(g,st??"",30,271,695,28,11,muted);TextAt(g,"Page "+(achPage+1)+" / "+Math.Max(1,(a.Count+7)/8),735,271,210,28,12,muted);
    DrawButton(g,"‹ Previous",960,271,135,31,()=>{achPage=Math.Max(0,achPage-1);});DrawButton(g,"Next ›",1104,271,145,31,()=>{achPage++;});
   }

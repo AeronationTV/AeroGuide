@@ -1,4 +1,4 @@
-# AeroGuide v5.3.0 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.3.1 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
@@ -37,6 +37,10 @@ The separate browser profile is at `%LOCALAPPDATA%\AeroGuide\youtube-webview-pro
 
 If browser files are missing, extract the complete new release package. If the Evergreen runtime is absent, use the official Microsoft runtime download link in AeroGuide. No files are downloaded into the app directory by AeroGuide itself.
 
+## Dynamic game artwork
+
+The selected game's existing Steam hero art (or available cover art) now forms a continuous, color-themed panorama across the navigation, content-panel gutters, and footer. The achievement panels, library, Intel and case display use additional real artwork only in available spaces; translucent dark surfaces and gradients keep text and controls readable. The YouTube browser itself stays unmodified. The panorama and artwork crops are cached per title, so the wheel shimmer does not repeatedly rescale large images. If Steam has no usable artwork, the original dark game-color theme remains. The app reuses the existing local/Steam CDN artwork cache, not new generated art.
+
 ## Installed-game case wheel and reviews
 
 - Swipe the carousel to browse, use the arrow buttons or mouse wheel, or tap a neighboring case to bring it to the center. The wheel wraps around and animates between cases. Each case is an original projected 3D box with visible depth, a top edge, spine and shadow. Off-center cases have a subtle moving cover reflection; the focused case stays steady and bright.
@@ -68,4 +72,4 @@ The original teal compass / A logo is embedded as the compiled app's multi-resol
 
 ## Source and compilation
 
-On Windows with PowerShell 7, the .NET SDK and the in-box .NET Framework compiler, run `pwsh -File src/Build-Release.ps1` from the repository. The script verifies the signed official SDK package before compiling and places all files into build/release-VERSION. Run `python src/package_release.py` to make the redistribution ZIP. Windows updater metadata tests exercise version gating and canonical release URL validation. Projected case geometry and asset paths are tested separately. Live Windows UI, Steam account access and YouTube playback on physical EDGE hardware still require device testing.
+On Windows with PowerShell 7, the .NET SDK and the in-box .NET Framework compiler, run `pwsh -File src/Build-Release.ps1` from the repository. The script verifies the signed official SDK package before compiling and places all files into build/release-VERSION. Run `python src/package_release.py` to make the redistribution ZIP. Windows updater metadata tests exercise version gating and canonical release URL validation. The Windows tests also check ultrawide artwork crop geometry, matching partial wheel-repaint coordinates, portrait fallback color, and text contrast against a bright artwork fixture. Projected case geometry and asset paths are tested separately. Live Windows UI, Steam account access and YouTube playback on physical EDGE hardware still require device testing.

@@ -56,7 +56,8 @@ jobs:
             'Microsoft Defender scan not available on this hosted runner. No clean-virus-scan claim is made. Use normal Windows security; do not run flagged files.' | Set-Content BUILD_VERIFICATION.txt
             Write-Warning (Get-Content BUILD_VERIFICATION.txt -Raw)
           }
-          Add-Content BUILD_VERIFICATION.txt 'Windows compiler, assembly identity, NuGet package signature verification, updater tests and packaging checks passed. AeroGuide itself is unsigned.'
+          Add-Content BUILD_VERIFICATION.txt 'Windows compiler, assembly identity, NuGet package signature verification, update metadata tests, artwork geometry/contrast tests and packaging checks passed. AeroGuide itself is unsigned.'
+          Get-Content BUILD_VERIFICATION.txt
       - name: Publish new stable version
         shell: pwsh
         env:
@@ -69,7 +70,7 @@ jobs:
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) { Write-Host "Release already exists; never overwrite released assets."; exit 0 }
           $notes = @"
-          Security-focused packaging revision: a directly compiled .NET Framework application with the verified official Microsoft WebView2 SDK included. No first-run compilation, runtime DLL installation, self-replacement or automatic executable downloads. Automatic update checks remain; users install updates via the official release page.
+          Artwork refresh: selected Steam game hero art now spans the dashboard, with tinted navigation, translucent content panels, cached shelf artwork, and real game artwork in unoccupied content areas. The YouTube browser, achievements, 3D game cases, ratings and manual update flow remain intact. No additional executable downloads or runtime installation.
 
           Download the complete ZIP and extract all files into a new folder. Older versions are superseded; do not run files flagged by Windows Security. AeroGuide is unsigned and a clean detection result cannot be guaranteed. See BUILD_VERIFICATION.txt for actual scan availability and verification results.
           "@
