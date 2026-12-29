@@ -43,10 +43,10 @@ function Get-MsiProperty([string]$file,[string]$name) {
  $db = $installer.OpenDatabase($file,0)
  $query = 'SELECT `Value` FROM `Property` WHERE `Property` = ''{0}''' -f $name
  $view = $db.OpenView($query)
- try { $view.Execute(); $record = $view.Fetch(); if ($null -ne $record) { return $record.StringData(1) } } finally { $view.Close() }
+ try { [void]$view.Execute(); $record = $view.Fetch(); if ($null -ne $record) { return ([string]$record.StringData(1)).Trim() } } finally { [void]$view.Close() }
 }
 $currentCode = Get-MsiProperty $msi 'ProductCode'
-if (!$currentCode) { throw 'MSI product code missing' }; Write-Host "Current product: $currentCode"
+if ($currentCode -notmatch '^\{[0-9A-Fa-f-]{36}\}$') { throw 'MSI product code missing or invalid' }; Write-Host "Current product: $currentCode"
 if ($TestInstall) {
  # Simulate an older MSI with the same UpgradeCode; all installed payload hashes must
  # match after a real upgrade. The test runner is disposable, not the user's PC.
@@ -57,7 +57,7 @@ if ($TestInstall) {
  else { $oldVer = "$($cur.Major-1).99.99" }
  Build-Msi $oldVer $oldMsi
  $oldCode = Get-MsiProperty $oldMsi 'ProductCode'
- if (!$oldCode -or $oldCode -eq $currentCode) { throw "Invalid distinct MSI product code" }; Write-Host "Test predecessor product: $oldCode"
+ if ($oldCode -notmatch '^\{[0-9A-Fa-f-]{36}\}$' -or $oldCode -eq $currentCode) { throw "Invalid distinct MSI product code" }; Write-Host "Test predecessor product: $oldCode"
  $target = Join-Path $env:LOCALAPPDATA 'Programs\AeroGuide'
  $testData = Join-Path $env:LOCALAPPDATA 'AeroGuide'
  $dataExists = Test-Path $testData
