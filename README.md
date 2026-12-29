@@ -1,4 +1,4 @@
-# AeroGuide v5.3.1 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.4.0 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
@@ -8,7 +8,7 @@ AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed fo
 
 ## Getting started
 
-1. Close older AeroGuide versions. Download the complete Windows x64 ZIP, extract it into a new folder, and keep the supplied DLLs beside `AeroGuide.exe`. Set Windows to **Extend these displays**, and open AeroGuide.exe. It is compiled on Windows before distribution and requires no administrator access or first-run compiler.
+1. Close older AeroGuide versions. Download the Windows x64 MSI and install it for your Windows account, then open AeroGuide from the Start menu. Alternatively, extract the complete portable ZIP and keep the supplied DLLs beside AeroGuide.exe. Set Windows to **Extend these displays**. The application is compiled on Windows before distribution and requires no first-run compiler.
 2. AeroGuide automatically selects a 2560 × 720 display; if necessary, choose it in Settings. F11 switches between fullscreen and windowed mode with the app focused.
 3. Launch a Steam game or select one in the library. Auto-follow switches the displayed game when a running game is detected. Manual selection pins the game until Auto-follow is reenabled.
 4. The Overview is arranged in three panels: Steam achievements, interactive YouTube guides, and an installed-game case carousel.
@@ -52,19 +52,17 @@ The selected game's existing Steam hero art (or available cover art) now forms a
 
 The Intel tab retains game artwork, session time, observed playtime, editable notes, and store/guide shortcuts. Observed playtime is measured while AeroGuide is open, not Steam lifetime playtime. The app reads Steam metadata and public services only; it does not modify game files, inject code into games, or read game memory.
 
-## Automatic update checks
+## Manual in-app updates
 
-AeroGuide checks the latest stable public release of [AeronationTV/AeroGuide](https://github.com/AeronationTV/AeroGuide/releases) shortly after startup and every six hours. Settings offers Auto check and Check updates. When a new release is available, Get update opens the official GitHub release page. AeroGuide never downloads, installs or replaces an executable automatically. Close AeroGuide and extract the complete new package into a new folder. Settings remain in LocalAppData.
-
-The app validates stable version tags, the canonical package URL and published release metadata. GitHub publishes the SHA-256 digest and the release contains a checksum manifest for manual integrity checks. This does not replace independent code signing or antivirus checks.
+AeroGuide checks the latest stable release shortly after startup and every six hours when Auto check is enabled. In Settings, select **Check updates** and explicitly approve **Install**. No download or installation starts automatically. The app downloads only the official versioned Windows x64 MSI, restricts redirects to GitHub's known HTTPS release hosts, and checks the published SHA-256, exact size, MSI compound-file header, and read-only Windows Installer product identity, version, upgrade code and per-user scope. The download can be canceled. The app calls Windows Attachment Services to enforce normal attachment policy and security scanning; if blocked or canceled, it does not launch the installer. No silent install, custom update launcher, security bypass, or self-replacement is used. Windows Installer displays its normal prompts, AeroGuide closes, and the user reopens AeroGuide from Start afterward. Installed releases use the same MSI UpgradeCode; Windows Installer handles major upgrades and rejects downgrades. The one-time transition from older ZIP builds requires installing the new MSI; old portable files are not overwritten. The user data folder and running Steam game are not changed.
 
 ## Security and distribution
 
-Version 5.3.0 removes the legacy native launcher from the distributed application, first-run source compilation, runtime browser SDK installation and self-replacing updater. This is a structural security improvement, not a promise that antivirus products will clear the release. Windows Defender reportedly flagged the older v5.2.0 download; do not restore or run a quarantined copy. AeroGuide is not Authenticode-signed. If Windows flags a file, leave protection enabled, report the detection name and hash, and request analysis from [Microsoft Security Intelligence](https://www.microsoft.com/en-us/wdsi/filesubmission). See the release's BUILD_VERIFICATION.txt for actual test results and Defender scan availability.
+Version 5.3.0 removed the legacy native launcher from the distributed application, first-run source compilation, runtime browser SDK installation and self-replacing updater. Version 5.4.0 adds explicitly approved installation using a conventional per-user Windows Installer package and Windows Attachment Services. This is a structural security improvement, not a promise that antivirus products will clear the release. Windows Defender reportedly flagged the older v5.2.0 download; do not restore or run a quarantined copy. AeroGuide is not Authenticode-signed. If Windows flags a file, leave protection enabled, report the detection name and hash, and request analysis from [Microsoft Security Intelligence](https://www.microsoft.com/en-us/wdsi/filesubmission). See the release's BUILD_VERIFICATION.txt for actual test results and Defender scan availability.
 
 ## Publish another release
 
-Maintain version.txt, ReleaseUpdater.Current in src/AeroGuide.cs, assembly metadata in src/AssemblyInfo.cs, and the manifest's application version. Commit to main. GitHub Actions verifies Microsoft's signed NuGet package, compiles the app and tests directly on a Windows runner, validates the package and checksums, scans with Defender when available, and refuses publication if that scan reports a release-file detection. The workflow publishes a complete Windows ZIP, SHA256SUMS.txt and BUILD_VERIFICATION.txt; it never overwrites existing published assets. For a correction, bump the version. No token is built into the app.
+Maintain version.txt, ReleaseUpdater.Current in src/AeroGuide.cs, assembly metadata in src/AssemblyInfo.cs, and the manifest's application version. Commit to main. GitHub Actions verifies Microsoft's signed NuGet package, compiles the app directly on a Windows runner, builds a standard per-user MSI with WiX, tests installer identity/integrity plus real installation, upgrade, and uninstall, validates the package and checksums, scans with Defender when available, and refuses publication if that scan reports a release-file detection. The workflow publishes a Windows MSI, complete portable ZIP, SHA256SUMS.txt and BUILD_VERIFICATION.txt; it never overwrites existing published assets. For a correction, bump the version. No token is built into the app.
 
 ## Included brand
 
@@ -72,4 +70,4 @@ The original teal compass / A logo is embedded as the compiled app's multi-resol
 
 ## Source and compilation
 
-On Windows with PowerShell 7, the .NET SDK and the in-box .NET Framework compiler, run `pwsh -File src/Build-Release.ps1` from the repository. The script verifies the signed official SDK package before compiling and places all files into build/release-VERSION. Run `python src/package_release.py` to make the redistribution ZIP. Windows updater metadata tests exercise version gating and canonical release URL validation. The Windows tests also check ultrawide artwork crop geometry, matching partial wheel-repaint coordinates, portrait fallback color, and text contrast against a bright artwork fixture. Projected case geometry and asset paths are tested separately. Live Windows UI, Steam account access and YouTube playback on physical EDGE hardware still require device testing.
+On Windows with PowerShell 7, the .NET SDK and the in-box .NET Framework compiler, run `pwsh -File src/Build-Release.ps1` from the repository. The script verifies the signed official SDK package before compiling and places all files into build/release-VERSION. Run `pwsh -File src/Build-Installer.ps1` to build the official MSI, then `python src/package_release.py` for the portable ZIP and checksum manifest. The optional -TestInstall switch is only for a fresh, disposable CI runner. Windows updater metadata tests exercise version gating and canonical release URL validation. The Windows tests also check ultrawide artwork crop geometry, matching partial wheel-repaint coordinates, portrait fallback color, and text contrast against a bright artwork fixture. Projected case geometry and asset paths are tested separately. Live Windows UI, Steam account access and YouTube playback on physical EDGE hardware still require device testing.

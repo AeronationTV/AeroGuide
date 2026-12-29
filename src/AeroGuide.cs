@@ -38,11 +38,12 @@ namespace AeroGuide {
  }
  // Trusted update channel: no API key, cookies, arbitrary mirrors or user-supplied URLs.
  static class ReleaseUpdater {
-  public const string Current="5.3.1";
+  public const string Current="5.4.0";
   public const string Repository="AeronationTV/AeroGuide";
   public const string ReleasesPage="https://github.com/"+Repository+"/releases";
   const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
   const long MaxAsset=32*1024*1024;
+  internal const string UpgradeCode="{3A00871B-BD50-4E92-92D8-AC5A677C922A}";
   internal class Release {
    public string Tag,Url,Digest;public long Size;public Version Version;
   }
@@ -58,24 +59,28 @@ namespace AeroGuide {
    string tag=Str(d,"tag_name");Version ver;
    if(!Regex.IsMatch(tag,@"^v(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$")||!Version.TryParse(tag.Substring(1),out ver))throw new InvalidDataException("Unsupported release version.");
    if(ver<=current)return null;
-   string packageName="AeroGuide_"+tag+"_Windows_x64.zip";
+   if(ver.Major>255||ver.Minor>255||ver.Build>65535)throw new InvalidDataException("Unsupported Windows Installer version.");
+   string packageName="AeroGuide_"+tag+"_Windows_x64.msi";
    var items=Value(d,"assets") as System.Collections.IEnumerable;Release found=null;
    if(items!=null)foreach(object item in items){
     var a=Dict(item);if(Str(a,"name")!=packageName)continue;
     string digest=Str(a,"digest"),url=Str(a,"browser_download_url");long size;Uri uri;
     string expected="https://github.com/"+Repository+"/releases/download/"+tag+"/"+packageName;
-    if(found!=null||!Regex.IsMatch(digest,@"^sha256:[a-fA-F0-9]{64}$")||!Int64.TryParse(Str(a,"size"),out size)||size<1024||size>MaxAsset||Str(a,"state")!="uploaded"||!Uri.TryCreate(url,UriKind.Absolute,out uri)||!GoodUri(uri)||!String.Equals(uri.AbsoluteUri,expected,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Release package has missing or invalid verification metadata.");
+    if(found!=null||!Regex.IsMatch(digest,@"^sha256:[a-fA-F0-9]{64}$")||!Int64.TryParse(Str(a,"size"),out size)||size<1024||size>MaxAsset||Str(a,"state")!="uploaded"||!Uri.TryCreate(url,UriKind.Absolute,out uri)||!GoodUri(uri)||!String.Equals(uri.AbsoluteUri,expected,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Release installer has missing or invalid verification metadata.");
     found=new Release(){Tag=tag,Url=expected,Digest=digest.Substring(7).ToLowerInvariant(),Size=size,Version=ver};
    }
-   if(found==null)throw new InvalidDataException("The release has no verified Windows package asset.");
+   if(found==null)throw new InvalidDataException("The release has no verified Windows Installer asset.");
    return found;
   }
-  static HttpWebResponse Request(Uri uri){
-   if(!GoodUri(uri)||!uri.Host.Equals("api.github.com",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Unexpected update host.");
+  internal static bool IsDownloadHost(Uri uri){
+   return GoodUri(uri)&&new[]{"github.com","release-assets.githubusercontent.com","objects.githubusercontent.com","github-releases.githubusercontent.com"}.Contains(uri.IdnHost,StringComparer.OrdinalIgnoreCase);
+  }
+  static HttpWebResponse Request(Uri uri,bool installer=false){
+   if(installer?!IsDownloadHost(uri):!GoodUri(uri)||!uri.Host.Equals("api.github.com",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Unexpected update host.");
    ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
    var req=(HttpWebRequest)WebRequest.Create(uri);req.AllowAutoRedirect=false;req.Timeout=20000;req.ReadWriteTimeout=15000;
-   req.UserAgent="AeroGuide/"+Current;req.Accept="application/vnd.github+json";
-   req.Headers["X-GitHub-Api-Version"]="2022-11-28";
+   req.UserAgent="AeroGuide/"+Current;req.Accept=installer?"application/octet-stream":"application/vnd.github+json";
+   if(!installer)req.Headers["X-GitHub-Api-Version"]="2022-11-28";
    return (HttpWebResponse)req.GetResponse();
   }
   static void CopyBounded(Stream input,Stream output,long limit,DateTime deadline){
@@ -93,6 +98,114 @@ namespace AeroGuide {
     using(WebResponse resp=e.Response){if(resp is HttpWebResponse&&((HttpWebResponse)resp).StatusCode==HttpStatusCode.NotFound)return new CheckResult(){Message="No public AeroGuide release is available yet."};}
     return new CheckResult(){Message="Could not check updates. Try again when online."};
    }catch(Exception e){return new CheckResult(){Message="Update not available: "+e.Message};}
+  }
+
+  static bool Canonical(Release release){
+   if(release==null||release.Version==null||release.Version<=new Version(Current)||release.Tag!="v"+release.Version.ToString(3)||release.Size<1024||release.Size>MaxAsset||!Regex.IsMatch(release.Digest??"",@"^[a-fA-F0-9]{64}$"))return false;
+   return release.Url=="https://github.com/"+Repository+"/releases/download/"+release.Tag+"/AeroGuide_"+release.Tag+"_Windows_x64.msi";
+  }
+  // Read-only MSI metadata inspection. Does not invoke an installer or execute package actions.
+  [DllImport("msi.dll",CharSet=CharSet.Unicode,EntryPoint="MsiOpenDatabaseW")]static extern uint MsiOpenDatabase(string file,IntPtr mode,out uint database);
+  [DllImport("msi.dll",CharSet=CharSet.Unicode,EntryPoint="MsiDatabaseOpenViewW")]static extern uint MsiDatabaseOpenView(uint database,string query,out uint view);
+  [DllImport("msi.dll")]static extern uint MsiViewExecute(uint view,uint record);
+  [DllImport("msi.dll")]static extern uint MsiViewFetch(uint view,out uint record);
+  [DllImport("msi.dll",CharSet=CharSet.Unicode,EntryPoint="MsiRecordGetStringW")]static extern uint MsiRecordGetString(uint record,uint field,StringBuilder text,ref uint length);
+  [DllImport("msi.dll")]static extern uint MsiCloseHandle(uint handle);
+  static void MsiOk(uint code){if(code!=0)throw new InvalidDataException("Could not read Windows Installer metadata ("+code+").");}
+  static string MsiProperty(uint database,string property){
+   uint view=0,record=0;
+   try{
+    MsiOk(MsiDatabaseOpenView(database,"SELECT `Value` FROM `Property` WHERE `Property` = '"+property+"'",out view));
+    MsiOk(MsiViewExecute(view,0));
+    uint result=MsiViewFetch(view,out record);if(result==259)return "";MsiOk(result);
+    StringBuilder buffer=new StringBuilder(1024);uint length=(uint)buffer.Capacity;
+    MsiOk(MsiRecordGetString(record,1,buffer,ref length));return buffer.ToString();
+   }finally{if(record!=0)MsiCloseHandle(record);if(view!=0)MsiCloseHandle(view);}
+  }
+  internal static void VerifyInstaller(string path,Version version,long expectedSize,string digest){
+   if(!Path.GetExtension(path).Equals(".msi",StringComparison.OrdinalIgnoreCase)||expectedSize<1024||expectedSize>MaxAsset||!Regex.IsMatch(digest??"",@"^[a-fA-F0-9]{64}$"))throw new InvalidDataException("Invalid installer metadata.");
+   using(FileStream f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)){
+    if(f.Length!=expectedSize)throw new InvalidDataException("Installer size did not match the published release.");
+    byte[] magic=new byte[8];if(f.Read(magic,0,8)!=8||!magic.SequenceEqual(new byte[]{0xD0,0xCF,0x11,0xE0,0xA1,0xB1,0x1A,0xE1}))throw new InvalidDataException("Not a Windows Installer database.");
+    f.Position=0;using(SHA256 sha=SHA256.Create()){
+     string actual=BitConverter.ToString(sha.ComputeHash(f)).Replace("-","");
+     if(!actual.Equals(digest,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Installer SHA-256 does not match the published release.");
+    }
+   }
+   uint db=0;try{
+    MsiOk(MsiOpenDatabase(path,IntPtr.Zero,out db));
+    if(MsiProperty(db,"ProductName")!="AeroGuide"||MsiProperty(db,"Manufacturer")!="AeronationTV"||!MsiProperty(db,"UpgradeCode").Equals(UpgradeCode,StringComparison.OrdinalIgnoreCase)||MsiProperty(db,"ProductVersion")!=version.ToString(3)||MsiProperty(db,"ALLUSERS")!="")
+     throw new InvalidDataException("The package identity, version or per-user installation scope does not match AeroGuide.");
+   }finally{if(db!=0)MsiCloseHandle(db);}
+  }
+  internal static string DownloadInstaller(Release release,Action<int> progress,CancellationToken cancel){
+   if(!Canonical(release))throw new InvalidDataException("Unexpected installer release.");
+   string directory=Path.Combine(Path.GetTempPath(),"AeroGuide-update-"+Guid.NewGuid().ToString("N"));
+   Directory.CreateDirectory(directory);string path=Path.Combine(directory,"AeroGuide_"+release.Tag+"_Windows_x64.msi");
+   bool complete=false;
+   try{
+    Uri uri=new Uri(release.Url);DateTime deadline=DateTime.UtcNow.AddMinutes(3);
+    for(int hop=0;hop<6;hop++){
+     cancel.ThrowIfCancellationRequested();
+     using(HttpWebResponse resp=Request(uri,true)){
+      int code=(int)resp.StatusCode;
+      if(code>=300&&code<400){
+       Uri next;if(!Uri.TryCreate(uri,resp.Headers["Location"],out next)||!IsDownloadHost(next))throw new InvalidDataException("Unsafe installer redirect.");
+       uri=next;continue;
+      }
+      if(code!=200||(resp.ContentLength>=0&&resp.ContentLength!=release.Size))throw new IOException("Unexpected installer size.");
+      using(Stream input=resp.GetResponseStream())using(FileStream output=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+       byte[] buffer=new byte[32768];int count;long total=0;int last=-1;
+       while((count=input.Read(buffer,0,buffer.Length))>0){
+        cancel.ThrowIfCancellationRequested();total+=count;
+        if(total>release.Size||DateTime.UtcNow>deadline)throw new IOException("Installer download exceeded its limits.");
+        output.Write(buffer,0,count);int percent=(int)(total*100/release.Size);
+        if(progress!=null&&percent!=last){last=percent;progress(percent);}
+       }
+       if(total!=release.Size)throw new IOException("Incomplete installer download.");output.Flush(true);
+      }
+      cancel.ThrowIfCancellationRequested();VerifyInstaller(path,release.Version,release.Size,release.Digest);complete=true;return path;
+     }
+    }
+    throw new IOException("Too many installer redirects.");
+   }finally{if(!complete)try{if(File.Exists(path))File.Delete(path);Directory.Delete(directory,false);}catch{}}
+  }
+  // Windows Attachment Services enforces normal attachment policy, prompts, and
+  // malware scanning. Never fall back to an unmarked file or a silent launch.
+  [ComImport,Guid("73DB1241-1E85-4581-8E4F-A81E1D0F8C57"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IAttachmentExecute {
+   [PreserveSig]int SetClientTitle([MarshalAs(UnmanagedType.LPWStr)]string title);
+   [PreserveSig]int SetClientGuid(ref Guid guid);
+   [PreserveSig]int SetLocalPath([MarshalAs(UnmanagedType.LPWStr)]string path);
+   [PreserveSig]int SetFileName([MarshalAs(UnmanagedType.LPWStr)]string name);
+   [PreserveSig]int SetSource([MarshalAs(UnmanagedType.LPWStr)]string source);
+   [PreserveSig]int SetReferrer([MarshalAs(UnmanagedType.LPWStr)]string referrer);
+   [PreserveSig]int CheckPolicy();
+   [PreserveSig]int Prompt(IntPtr hwnd,int prompt,out int action);
+   [PreserveSig]int Save();
+   [PreserveSig]int Execute(IntPtr hwnd,[MarshalAs(UnmanagedType.LPWStr)]string verb,out IntPtr process);
+   [PreserveSig]int SaveWithUI(IntPtr hwnd);
+   [PreserveSig]int ClearClientState();
+  }
+  [DllImport("kernel32.dll")]static extern bool CloseHandle(IntPtr handle);
+  static void AttachmentOk(int hr){if(hr!=0)throw new InvalidOperationException("Windows did not approve the installer operation (0x"+hr.ToString("X8")+"). No update was installed.");}
+  internal static void LaunchInstaller(string path,Release release,IntPtr owner){
+   if(!Canonical(release))throw new InvalidDataException("Unexpected installer release.");
+   VerifyInstaller(path,release.Version,release.Size,release.Digest);
+   object service=null;IntPtr process=IntPtr.Zero;
+   try{
+    service=Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("4125DD96-E03A-4103-8F70-E0597D803B9C"),true));
+    var attachment=(IAttachmentExecute)service;
+    Guid client=new Guid("CC6C10E7-00EA-405E-9922-6402F257DB3E");
+    AttachmentOk(attachment.SetClientGuid(ref client));AttachmentOk(attachment.SetClientTitle("AeroGuide update"));
+    AttachmentOk(attachment.SetLocalPath(path));AttachmentOk(attachment.SetSource(release.Url));AttachmentOk(attachment.SetReferrer(ReleasesPage));
+    // CheckPolicy may recommend a prompt; a negative HRESULT always means stop.
+    int policy=attachment.CheckPolicy();if(policy<0)AttachmentOk(policy);
+    AttachmentOk(attachment.SaveWithUI(owner));
+    // Attachment Services may delete or change a rejected file. Never launch it.
+    VerifyInstaller(path,release.Version,release.Size,release.Digest);
+    AttachmentOk(attachment.Execute(owner,null,out process));
+   }finally{if(process!=IntPtr.Zero)CloseHandle(process);if(service!=null)Marshal.FinalReleaseComObject(service);}
   }
 
  }
@@ -659,7 +772,8 @@ namespace AeroGuide {
  class Dashboard:Form {
   DateTime nextUpdateCheck=DateTime.UtcNow.AddSeconds(8);
   ReleaseUpdater.Release pendingUpdate;
-  bool checkingUpdate=false;
+  bool checkingUpdate=false,installingUpdate=false;
+  CancellationTokenSource updateCancel;
   string updateMessage="Update check pending";
   void ToggleAutoUpdates(){
    settings.AutoUpdate=!settings.AutoUpdate;Save();
@@ -667,7 +781,7 @@ namespace AeroGuide {
    Invalidate();
   }
   void CheckForUpdate(bool manual){
-   if(closing||checkingUpdate)return;
+   if(closing||checkingUpdate||installingUpdate)return;
    checkingUpdate=true;nextUpdateCheck=DateTime.UtcNow.AddHours(6);updateMessage="Checking GitHub…";Invalidate();
    ThreadPool.QueueUserWorkItem(_=>{
     ReleaseUpdater.CheckResult result=ReleaseUpdater.Check();
@@ -680,11 +794,45 @@ namespace AeroGuide {
     }));}catch{}
    });
   }
-  void UpdateButton(){if(checkingUpdate)return;if(pendingUpdate!=null)OfferUpdate();else CheckForUpdate(true);}
+  void UpdateButton(){
+   if(installingUpdate){if(updateCancel!=null)updateCancel.Cancel();return;}
+   if(checkingUpdate)return;
+   if(pendingUpdate!=null)OfferUpdate();else CheckForUpdate(true);
+  }
   void OfferUpdate(){
-   if(pendingUpdate==null)return;
-   if(MessageBox.Show(this,"AeroGuide "+pendingUpdate.Tag+" is available. Open the official GitHub release page to download the complete Windows package? Close AeroGuide before switching versions. Your settings and games are unaffected.","AeroGuide update",MessageBoxButtons.YesNo,MessageBoxIcon.Information)==DialogResult.Yes)
-    Open(ReleaseUpdater.ReleasesPage+"/tag/"+pendingUpdate.Tag);
+   if(pendingUpdate==null||installingUpdate)return;
+   ReleaseUpdater.Release release=pendingUpdate;
+   if(MessageBox.Show(this,"AeroGuide "+release.Tag+" is available. Download and install the official Windows Installer package ("+(release.Size/1024.0/1024.0).ToString("0.0",CultureInfo.InvariantCulture)+" MB)? AeroGuide will verify its SHA-256 and hand it to Windows security and Windows Installer. AeroGuide will close when the installer opens; reopen it from Start when installation finishes. Your game and saved settings are not changed. AeroGuide is unsigned.","Install AeroGuide "+release.Tag,MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
+   installingUpdate=true;updateCancel=new CancellationTokenSource();CancellationToken cancel=updateCancel.Token;
+   updateMessage="Downloading "+release.Tag+"… 0%";Invalidate();
+   ThreadPool.QueueUserWorkItem(_=>{
+    string path=null,error=null;bool cancelled=false;
+    try{path=ReleaseUpdater.DownloadInstaller(release,percent=>{
+     if(closing)return;try{BeginInvoke((Action)(()=>{if(installingUpdate){updateMessage="Downloading "+release.Tag+"… "+percent+"%";Invalidate();}}));}catch{}
+    },cancel);}catch(OperationCanceledException){cancelled=true;}catch(Exception e){error=e.Message;}
+    if(closing)return;
+    try{BeginInvoke((Action)(()=>{
+     bool wasCancelled=cancelled||cancel.IsCancellationRequested;
+     updateCancel.Dispose();updateCancel=null;
+     if(wasCancelled||path==null){
+      installingUpdate=false;updateMessage=wasCancelled?"Update canceled.":"Update failed: "+error;
+      if(path!=null)try{File.Delete(path);Directory.Delete(Path.GetDirectoryName(path),false);}catch{}
+      if(!wasCancelled)MessageBox.Show(this,updateMessage+"\r\n\r\nNo update was installed. If Windows Security blocked the package, leave protection enabled.","AeroGuide update",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+      Invalidate();return;
+     }
+     updateMessage="Verified installer · waiting for Windows…";Invalidate();Update();
+     try{
+      // Save settings before handing off; Windows Installer handles the application
+      // files and shows its own normal UI. Never replace or restart binaries here.
+      Save();ReleaseUpdater.LaunchInstaller(path,release,Handle);
+      installingUpdate=false;Close();
+     }catch(Exception e){
+      installingUpdate=false;updateMessage="Install not started: "+e.Message;
+      MessageBox.Show(this,updateMessage+"\r\nIf Windows Security blocked the file, leave protection enabled.","AeroGuide update",MessageBoxButtons.OK,MessageBoxIcon.Warning);Invalidate();
+      try{if(File.Exists(path))File.Delete(path);Directory.Delete(Path.GetDirectoryName(path),false);}catch{}
+     }
+    }));}catch{}
+   });
   }
 
   // A circular, touch-driven game-case shelf, using the user's installed Steam titles.
@@ -1230,7 +1378,7 @@ namespace AeroGuide {
    MouseWheel+=(s,e)=>{PointF p=DesignPoint(e.Location);if(WheelShown&&new RectangleF(868,64,396,250).Contains(p)&&e.Delta!=0)MoveWheel(e.Delta>0?-1:1);};
    wheelTimer.Interval=25;wheelTimer.Tick+=WheelAnimation;wheelTimer.Start();
    KeyDown+=(s,e)=>{if(guideView!=null&&guideView.ContainsFocus)return;if(e.KeyCode==Keys.F11){ToggleFull();e.Handled=true;}if(e.KeyCode==Keys.Escape){if(full)ToggleFull();else Close();e.Handled=true;}};
-   tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{StartScan();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>GuideLayout();FormClosing+=(s,e)=>{closing=true;tick.Stop();wheelTimer.Stop();Save();foreach(Bitmap b in wheelCovers.Values)if(b!=null)b.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(panorama!=null){panorama.Dispose();panorama=null;}ClearPocketRasters();foreach(Artwork a in artCache.Values)a.Dispose();};
+   tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{StartScan();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>GuideLayout();FormClosing+=(s,e)=>{if(installingUpdate){if(updateCancel!=null)updateCancel.Cancel();e.Cancel=true;updateMessage="Canceling update…";Invalidate();return;}closing=true;tick.Stop();wheelTimer.Stop();Save();foreach(Bitmap b in wheelCovers.Values)if(b!=null)b.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(panorama!=null){panorama.Dispose();panorama=null;}ClearPocketRasters();foreach(Artwork a in artCache.Values)a.Dispose();};
   }
   void SelectDisplay(){
    Screen[] screens=Screen.AllScreens;Screen screen=screens.FirstOrDefault(s=>s.DeviceName==settings.Display);
@@ -1331,7 +1479,7 @@ namespace AeroGuide {
    Line(g,border,16,326,1264,326);
    TextAt(g,status,18,332,620,23,11,muted);
    TextAt(g,"F11  Fullscreen   ·   Touch to interact",638,332,325,23,11,muted,false,true);
-   if(pendingUpdate!=null)DrawButton(g,"Update "+pendingUpdate.Tag,974,329,166,27,UpdateButton,true);
+   if(pendingUpdate!=null)DrawButton(g,installingUpdate?"Cancel update":"Update "+pendingUpdate.Tag,974,329,166,27,UpdateButton,true);
    TextAt(g,DateTime.Now.ToString("h:mm tt"),1145,330,117,26,15,white,true,true);
   }
   readonly Dictionary<string,Bitmap> achievementIcons=new Dictionary<string,Bitmap>();
@@ -1494,7 +1642,7 @@ namespace AeroGuide {
    TextAt(g,"YouTube guide lookup",646,204,320,25,17,white,true);TextAt(g,"Search for guides when a running Steam game changes.",646,229,590,20,13,muted);
    DrawButton(g,settings.AutoGuide?"Auto lookup: ON":"Auto lookup: OFF",646,269,218,32,ToggleAutoGuide,settings.AutoGuide);
    DrawButton(g,settings.AutoUpdate?"Auto check: ON":"Auto check: OFF",874,269,174,32,ToggleAutoUpdates,settings.AutoUpdate);
-   DrawButton(g,checkingUpdate?"Checking…":pendingUpdate!=null?"Get "+pendingUpdate.Tag:"Check updates",1058,269,192,32,UpdateButton,pendingUpdate!=null);
+   DrawButton(g,installingUpdate?"Cancel download":checkingUpdate?"Checking…":pendingUpdate!=null?"Install "+pendingUpdate.Tag:"Check updates",1058,269,192,32,UpdateButton,pendingUpdate!=null);
    TextAt(g,"v"+ReleaseUpdater.Current+"  ·  "+updateMessage,646,251,602,16,10,muted);
   }
   string Prompt(string title,string label,string value,bool multi,bool secret=false){

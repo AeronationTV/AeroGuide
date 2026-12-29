@@ -28,10 +28,13 @@ Steam companion for Windows 11 x64 / CORSAIR XENEON EDGE
 3. Open Steam and select the EDGE display if needed. F11 toggles fullscreen.
 4. The center browser uses the existing Microsoft Evergreen WebView2 runtime.
    If it is missing, get it from the official Microsoft page in AeroGuide.
-5. AeroGuide checks GitHub for updates. Use Settings > Check updates or Auto check.
-   New versions are downloaded and installed manually from the official releases page.
-   Close AeroGuide before launching a new version. Existing data remains under
-   %LOCALAPPDATA%\AeroGuide. Do not copy executable files from old releases.
+5. AeroGuide checks GitHub for updates. Use Settings > Check updates, then select
+   Install. The app downloads only the official Windows Installer MSI, validates
+   its SHA-256 and identity, and hands it to Windows security and Windows Installer.
+   AeroGuide closes once the installer is opened. Relaunch from the Start menu.
+   The installer is per-user and preserves data in %LOCALAPPDATA%\AeroGuide.
+   If you are using the portable ZIP, the first MSI update installs AeroGuide in
+   the standard user Programs folder; it does not overwrite your portable files.
 
 The release is unsigned. If Windows detects malware, stop and leave the file
 quarantined. Do not disable protection, add an exception or restore a flagged file.
@@ -47,5 +50,7 @@ with ZipFile(root/name,'w',ZIP_DEFLATED,compresslevel=9) as z:
  for n,b in files.items():z.writestr('AeroGuide/'+n,b)
 with ZipFile(root/name) as z:
  assert z.testzip() is None and all(z.read('AeroGuide/'+n)==b for n,b in files.items())
-(root/'SHA256SUMS.txt').write_text(hashlib.sha256((root/name).read_bytes()).hexdigest()+'  '+name+'\n'+hashlib.sha256(data).hexdigest()+'  AeroGuide/AeroGuide.exe\n')
+msi=f'AeroGuide_v{version}_Windows_x64.msi'
+assert (root/msi).exists() and (root/msi).read_bytes()[:8]==bytes.fromhex('D0CF11E0A1B11AE1')
+(root/'SHA256SUMS.txt').write_text(''.join(hashlib.sha256((root/n).read_bytes()).hexdigest()+'  '+n+'\n' for n in [msi,name])+hashlib.sha256(data).hexdigest()+'  AeroGuide/AeroGuide.exe\n')
 print('PASS: precompiled managed PE, complete redistribution ZIP, and checksums:',name)

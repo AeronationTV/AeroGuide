@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="AeroGuide" Manufacturer="AeronationTV" Version="$(var.ProductVersion)"
+           UpgradeCode="3A00871B-BD50-4E92-92D8-AC5A677C922A" Scope="perUser" InstallerVersion="500" Compressed="yes">
+    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer version of AeroGuide is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="AeroGuideIcon" SourceFile="$(var.PackageDir)\AeroGuide.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AeroGuideIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/AeronationTV/AeroGuide" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="LocalPrograms" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="AeroGuide">
+          <Component Id="AppFiles" Guid="D0CAF699-55B7-40B2-97C0-B6DBA37BAAF2" Bitness="always64">
+            <File Id="AppExe" Source="$(var.PackageDir)\AeroGuide.exe" />
+            <File Id="WebViewCore" Source="$(var.PackageDir)\Microsoft.Web.WebView2.Core.dll" />
+            <File Id="WebViewForms" Source="$(var.PackageDir)\Microsoft.Web.WebView2.WinForms.dll" />
+            <File Id="WebViewLoader" Source="$(var.PackageDir)\WebView2Loader.dll" />
+            <File Id="AppIcon" Source="$(var.PackageDir)\AeroGuide.ico" />
+            <File Id="AppLogo" Source="$(var.PackageDir)\AeroGuide_Logo.png" />
+            <File Id="SdkNotices" Source="$(var.PackageDir)\WebView2-Notices.txt" />
+            <RegistryValue Root="HKCU" Key="Software\AeronationTV\AeroGuide" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+            <RemoveFolder Id="RemoveAppFolder" On="uninstall" />
+            <RemoveFolder Id="RemoveEmptyProgramsFolder" Directory="LocalPrograms" On="uninstall" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="AppShortcut" Guid="0E1CA7A1-614C-4A80-B48A-16A0C0B51D06">
+        <Shortcut Id="StartLink" Name="AeroGuide" Description="Steam companion for XENEON EDGE" Target="[INSTALLFOLDER]AeroGuide.exe" WorkingDirectory="INSTALLFOLDER" Icon="AeroGuideIcon" />
+        <RegistryValue Root="HKCU" Key="Software\AeronationTV\AeroGuide" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <Feature Id="Main" Title="AeroGuide" Level="1">
+      <ComponentRef Id="AppFiles" />
+      <ComponentRef Id="AppShortcut" />
+    </Feature>
+  </Package>
+</Wix>
