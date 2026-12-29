@@ -24,7 +24,10 @@ jobs:
           $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           if (!(Test-Path $csc)) { throw '.NET Framework compiler unavailable' }
           New-Item -ItemType Directory -Force build | Out-Null
-          & $csc /nologo /target:exe /platform:x64 /codepage:65001 /main:AeroGuide.UpdaterTests /r:System.dll /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Security.dll /r:System.IO.Compression.dll /out:build/UpdaterTests.exe src/AeroGuide.cs src/UpdaterTests.cs
+          $core = Join-Path $PWD.Path "src\AeroGuide.cs"
+          $tests = Join-Path $PWD.Path "src\UpdaterTests.cs"
+          $out = Join-Path $PWD.Path "build\UpdaterTests.exe"
+          & $csc /nologo /target:exe /platform:x64 /codepage:65001 /main:AeroGuide.UpdaterTests /r:System.dll /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Security.dll /r:System.IO.Compression.dll "/out:$out" $core $tests
           if ($LASTEXITCODE -ne 0) { throw 'Core compilation failed' }
           & .\build\UpdaterTests.exe
           if ($LASTEXITCODE -ne 0) { throw 'Updater tests failed' }
