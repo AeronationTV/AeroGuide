@@ -5,6 +5,13 @@ b=root/'build'; b.mkdir(exist_ok=True)
 src=(root/'src/AeroGuide.cs').read_bytes()
 (b/'embedded.h').write_text('static const unsigned char embedded_source[] = {\n'+',\n'.join(','.join(str(n) for n in src[i:i+32]) for i in range(0,len(src),32))+'\n};\nstatic const unsigned int embedded_source_len = sizeof(embedded_source);\n')
 def run(*args): subprocess.run(args,cwd=b,check=True)
+# Use the standard MinGW cross-compiler whenever installed (CI and developer PCs
+# with MinGW). The GNU ELF/COFF conversion below is retained for minimal hosts.
+mingw=shutil.which('x86_64-w64-mingw32-gcc')
+if mingw:
+    run(mingw,'-mwindows','-nostdlib','-fshort-wchar','-ffreestanding','-fno-builtin','-fno-stack-protector','-fno-asynchronous-unwind-tables','-fno-unwind-tables','-fno-ident','-O0','-I'+str(b),str(root/'src/launcher.c'),'-Wl,--entry,mainCRTStartup','-Wl,--image-base,0x140000000','-Wl,--dynamicbase,--nxcompat,--high-entropy-va','-s','-o',str(root/'AeroGuide.exe'),'-lkernel32','-luser32')
+    subprocess.run([sys.executable,str(root/'src/embed_icon.py'),str(root/'AeroGuide.exe'),str(root/'assets/AeroGuide.ico')],check=True)
+    sys.exit(0)
 def implib(dll, funcs):
   base=dll.lower().replace('.dll','')
   (b/(base+'.s')).write_text('.text\n'+''.join('.global '+n+'\n'+n+': ret\n' for n in funcs))

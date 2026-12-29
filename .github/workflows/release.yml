@@ -44,6 +44,10 @@ jobs:
       - name: Build and verify native x64 launcher
         run: |
           set -euo pipefail
+          if ! command -v x86_64-w64-mingw32-gcc >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+          fi
           python3 src/build_launcher.py
           gcc -O2 src/test_launcher.c -o build/test_launcher
           for mode in 0 1 2; do build/test_launcher AeroGuide.exe src/AeroGuide.cs "$mode"; done
