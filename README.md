@@ -1,4 +1,4 @@
-# AeroGuide v5.4.1 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.4.2 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
@@ -14,6 +14,16 @@ AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed fo
 4. The Overview is arranged in three panels: Steam achievements, interactive YouTube guides, and an installed-game case carousel.
 
 Existing profiles, notes and measured playtime remain under `%LOCALAPPDATA%\AeroGuide\profiles.json`. The former Collectibles tab and tracker controls have been removed; old saved collectible and mission fields remain in storage for compatibility, and are not displayed.
+
+## Switch between AeroGuide and iCUE widgets
+
+Tap **iCUE Widgets** in the dashboard footer to request the XENEON EDGE's existing iCUE Widgets display mode. AeroGuide leaves your current game, achievement progress and browser sessions running in the background.
+
+1. In CORSAIR iCUE, open XENEON EDGE → Screen Setup → Switch Display Mode. Enable or configure the display-mode shortcut (Corsair's default is Ctrl+Shift+D). Keep iCUE running.
+2. On the first tap, confirm the same exact shortcut in AeroGuide. Change it later under Settings → iCUE shortcut. AeroGuide supports Ctrl+Shift, Ctrl+Alt or Ctrl+Alt+Shift with a letter, number or F1–F12.
+3. To return from widgets, press that same physical shortcut, or right-click the AeroGuide notification-area icon and select **Return from iCUE widgets (toggle mode)**. If Desktop mode is already active, choose **Show AeroGuide (Desktop already active)** or double-click the tray icon to bring the dashboard back without toggling.
+
+This uses [Corsair's documented display-mode shortcut](https://www.corsair.com/us/en/explorer/diy-builder/accessories/how-to-switch-between-widgets-and-monitor-on-xeneon-edge/), not an undocumented iCUE profile editor. It only sends the selected shortcut following an explicit button/menu action and checks that iCUE is running. AeroGuide does not alter iCUE settings or detect its internal display-mode state. The iCUE widget screen belongs to iCUE; AeroGuide cannot insert a return button into that screen. If iCUE or Windows does not accept the simulated shortcut, use your physical shortcut instead; don't change Windows security settings. Live mode switching still requires physical EDGE/iCUE testing.
 
 ## Steam achievements and images
 
@@ -76,4 +86,4 @@ The original teal compass / A logo is embedded as the compiled app's multi-resol
 
 ## Source and compilation
 
-On Windows with PowerShell 7, the .NET SDK and the in-box .NET Framework compiler, run `pwsh -File src/Build-Release.ps1` from the repository. The script verifies the signed official SDK package before compiling and places all files into build/release-VERSION. Run `pwsh -File src/Build-Installer.ps1` to build the official MSI, then `python src/package_release.py` for the portable ZIP and checksum manifest. The optional -TestInstall switch is only for a fresh, disposable CI runner. Windows updater metadata tests exercise version gating and canonical release URL validation. The Windows tests also check ultrawide artwork crop geometry, matching partial wheel-repaint coordinates, portrait fallback color, text contrast against bright artwork, exact Library tile proportions, distinct game art, hero preference and Store navigation URL policy. Projected case geometry and asset paths are tested separately. Live Windows UI, Steam account access and YouTube playback on physical EDGE hardware still require device testing.
+On Windows with PowerShell 7, the .NET SDK and the in-box .NET Framework compiler, run `pwsh -File src/Build-Release.ps1` from the repository. The script verifies the signed official SDK package before compiling and places all files into build/release-VERSION. Run `pwsh -File src/Build-Installer.ps1` to build the official MSI, then `python src/package_release.py` for the portable ZIP and checksum manifest. The optional -TestInstall switch is only for a fresh, disposable CI runner. Windows updater metadata tests exercise version gating and canonical release URL validation. The Windows tests also check ultrawide artwork crop geometry, matching partial wheel-repaint coordinates, portrait fallback color, text contrast against bright artwork, exact Library tile proportions, distinct game art, hero preference Store navigation URL policy, iCUE shortcut confirmation and validation, exact key-down/release sequence, and native x64 INPUT layout without dispatching keyboard events. Projected case geometry and asset paths are tested separately. Live Windows UI, Steam account access and YouTube playback on physical EDGE hardware still require device testing.

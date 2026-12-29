@@ -33,12 +33,13 @@ namespace AeroGuide {
  public class Settings {
   public string Display {get;set;} public bool Topmost {get;set;} public bool AutoFollow {get;set;} public bool AutoGuide {get;set;} public bool AutoUpdate {get;set;} 
   public bool SpoilerSafe {get;set;} public string Selected {get;set;} public string SteamID {get;set;}
+  public string WidgetShortcut {get;set;} public bool WidgetShortcutConfirmed {get;set;}
   public Dictionary<string,Profile> Profiles {get;set;}
-  public Settings(){Display="";Topmost=true;AutoFollow=true;AutoGuide=true;AutoUpdate=true;SpoilerSafe=true;Selected="";SteamID="";Profiles=new Dictionary<string,Profile>();}
+  public Settings(){Display="";Topmost=true;AutoFollow=true;AutoGuide=true;AutoUpdate=true;SpoilerSafe=true;Selected="";SteamID="";WidgetShortcut="Ctrl+Shift+D";WidgetShortcutConfirmed=false;Profiles=new Dictionary<string,Profile>();}
  }
  // Trusted update channel: no API key, cookies, arbitrary mirrors or user-supplied URLs.
  static class ReleaseUpdater {
-  public const string Current="5.4.1";
+  public const string Current="5.4.2";
   public const string Repository="AeronationTV/AeroGuide";
   public const string ReleasesPage="https://github.com/"+Repository+"/releases";
   const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
@@ -618,6 +619,77 @@ namespace AeroGuide {
    return !segments.Any(p=>restricted.Contains(p,StringComparer.OrdinalIgnoreCase));
   }
   internal static string Search(string query){return Home+"search/?term="+Uri.EscapeDataString((query??"").Trim());}
+ }
+ // Corsair's documented Screen Setup -> Switch Display Mode shortcut.
+ // This helper only sends one explicitly requested, user-confirmed combination.
+ // It has no global hook, automation timer, profile editing or key logging.
+ static class EdgeWidgetShortcut {
+  internal const string Default="Ctrl+Shift+D";
+  internal const string SetupUrl="https://www.corsair.com/us/en/explorer/diy-builder/accessories/how-to-switch-between-widgets-and-monitor-on-xeneon-edge/";
+  internal static readonly string[] Modifiers={"Ctrl+Shift","Ctrl+Alt","Ctrl+Alt+Shift"};
+  internal static string[] KeyNames(){return Enumerable.Range('A',26).Select(c=>((char)c).ToString()).Concat(Enumerable.Range(0,10).Select(n=>n.ToString(CultureInfo.InvariantCulture))).Concat(Enumerable.Range(1,12).Select(n=>"F"+n)).ToArray();}
+  internal sealed class Chord {
+   public string Display,Modifier,KeyName;public ushort[] Keys;
+  }
+  internal static bool TryParse(string value,out Chord chord){
+   chord=null;if(String.IsNullOrWhiteSpace(value)||value.Length>40)return false;
+   string[] bits=value.Split('+');if(bits.Length<3||bits.Length>4)return false;
+   string key=bits[bits.Length-1].Trim().ToUpperInvariant();
+   string mod=String.Join("+",bits.Take(bits.Length-1).Select(b=>b.Trim()));
+   string canonical=Modifiers.FirstOrDefault(m=>m.Equals(mod,StringComparison.OrdinalIgnoreCase));if(canonical==null||!KeyNames().Contains(key,StringComparer.Ordinal))return false;
+   ushort vk;
+   if(key.Length==1)vk=(ushort)key[0];else vk=(ushort)(0x70+Int32.Parse(key.Substring(1),CultureInfo.InvariantCulture)-1);
+   List<ushort> keys=new List<ushort>();keys.Add(0xA2); // left Ctrl
+   if(canonical.Contains("Alt"))keys.Add(0xA4);
+   if(canonical.Contains("Shift"))keys.Add(0xA0);
+   keys.Add(vk);chord=new Chord(){Display=canonical+"+"+key,Modifier=canonical,KeyName=key,Keys=keys.ToArray()};return true;
+  }
+  internal sealed class Stroke {
+   public ushort Vk;public bool Up;
+   public Stroke(ushort key,bool up){Vk=key;Up=up;}
+  }
+  internal static Stroke[] Sequence(Chord chord){
+   if(chord==null||chord.Keys==null)throw new ArgumentException("Invalid iCUE shortcut.");
+   return chord.Keys.Select(k=>new Stroke(k,false)).Concat(chord.Keys.Reverse().Select(k=>new Stroke(k,true))).ToArray();
+  }
+  // Native INPUT must have the size/alignment of the largest union member, even
+  // though the feature only submits keyboard events.
+  [StructLayout(LayoutKind.Sequential)]struct MouseInput{public int dx,dy;public uint mouseData,flags,time;public UIntPtr extra;}
+  [StructLayout(LayoutKind.Sequential)]struct KeyInput{public ushort vk,scan;public uint flags,time;public UIntPtr extra;}
+  [StructLayout(LayoutKind.Sequential)]struct HardwareInput{public uint message;public ushort low,high;}
+  [StructLayout(LayoutKind.Explicit)]struct InputUnion{
+   [FieldOffset(0)]public MouseInput mouse;
+   [FieldOffset(0)]public KeyInput key;
+   [FieldOffset(0)]public HardwareInput hardware;
+  }
+  [StructLayout(LayoutKind.Sequential)]struct NativeInput{public uint type;public InputUnion data;}
+  [DllImport("user32.dll",SetLastError=true)]static extern uint SendInput(uint count,NativeInput[] input,int size);
+  [DllImport("user32.dll")]static extern short GetAsyncKeyState(int key);
+  internal static int InputSize(){return Marshal.SizeOf(typeof(NativeInput));}
+  static NativeInput Native(Stroke stroke){
+   return new NativeInput(){type=1,data=new InputUnion(){key=new KeyInput(){vk=stroke.Vk,flags=stroke.Up?2u:0u}}};
+  }
+  internal static bool ICueRunning(){
+   try{Process[] p=Process.GetProcessesByName("iCUE");try{return p.Length>0;}finally{foreach(Process process in p)process.Dispose();}}catch{return false;}
+  }
+  internal static void Send(string configured){
+   Chord chord;if(!TryParse(configured,out chord))throw new InvalidOperationException("Configure the iCUE shortcut first.");
+   // Only inspect the currently held modifiers and this exact shortcut key at
+   // the user's button press. Do not poll or record keyboard input.
+   foreach(int vk in new[]{0x10,0x11,0x12,0x5B,0x5C,(int)chord.Keys.Last()})
+    if((GetAsyncKeyState(vk)&0x8000)!=0)throw new InvalidOperationException("Release the keyboard modifiers and shortcut key, then tap Widgets again.");
+   Stroke[] strokes=Sequence(chord);NativeInput[] input=strokes.Select(Native).ToArray();
+   uint sent=SendInput((uint)input.Length,input,InputSize());
+   if(sent!=(uint)input.Length){
+    // If Windows inserted only part of the sequence, release only our keys
+    // which were actually pressed and not released. Never resend the chord.
+    HashSet<ushort> pressed=new HashSet<ushort>();
+    for(int i=0;i<Math.Min((int)sent,strokes.Length);i++){if(strokes[i].Up)pressed.Remove(strokes[i].Vk);else pressed.Add(strokes[i].Vk);}
+    NativeInput[] releases=chord.Keys.Reverse().Where(k=>pressed.Contains(k)).Select(k=>Native(new Stroke(k,true))).ToArray();
+    if(releases.Length>0)SendInput((uint)releases.Length,releases,InputSize());
+    throw new InvalidOperationException("Windows did not accept the complete shortcut. Use the physical iCUE shortcut instead.");
+   }
+  }
  }
  class Hit {public RectangleF Rect;public Action Action;public Hit(RectangleF r,Action a){Rect=r;Action=a;}}
  // The original AeroGuide mark is embedded for the window header and icon.
@@ -1324,6 +1396,125 @@ namespace AeroGuide {
    }else DrawButton(g,"Open in browser",x+20,254,w-40,39,GuideExternal);
   }
 
+  // The iCUE widget view is not an AeroGuide surface. Keep the desktop app
+  // alive and release topmost; the same iCUE hotkey can return to Desktop.
+  bool widgetHandoff=false,widgetDisplayMissing=false;
+  DateTime lastWidgetRequest=DateTime.MinValue;
+  NotifyIcon edgeTray;
+  ContextMenuStrip edgeTrayMenu;
+  System.Windows.Forms.Timer restoreEdgeTimer;
+  string widgetReturnDisplay="";
+  bool ConfigureEdgeShortcut(){
+   EdgeWidgetShortcut.Chord parsed;
+   if(!EdgeWidgetShortcut.TryParse(settings.WidgetShortcut,out parsed))EdgeWidgetShortcut.TryParse(EdgeWidgetShortcut.Default,out parsed);
+   using(Form f=new Form()){
+    f.Text="XENEON EDGE · iCUE display switch";f.StartPosition=FormStartPosition.CenterParent;
+    f.ClientSize=new Size(600,284);f.FormBorderStyle=FormBorderStyle.FixedDialog;f.MaximizeBox=false;f.MinimizeBox=false;
+    f.BackColor=panel;f.ForeColor=white;f.TopMost=TopMost;f.Font=new Font("Segoe UI",11);
+    Label title=new Label(){Text="Set your iCUE display-mode shortcut",Left=18,Top=14,Width=560,Height=30,ForeColor=white,Font=new Font("Segoe UI",14,FontStyle.Bold)};f.Controls.Add(title);
+    Label details=new Label(){Text="In iCUE, select XENEON EDGE → Screen Setup → Switch Display Mode. Configure the same shortcut below. Ctrl+Shift+D is the default. Leave iCUE running in the background.",Left=18,Top=49,Width=560,Height=76,ForeColor=muted};f.Controls.Add(details);
+    ComboBox modifier=new ComboBox(){Left=18,Top=130,Width=270,DropDownStyle=ComboBoxStyle.DropDownList,BackColor=bg,ForeColor=white};
+    modifier.Items.AddRange(EdgeWidgetShortcut.Modifiers.Cast<object>().ToArray());modifier.SelectedItem=parsed.Modifier;f.Controls.Add(modifier);
+    Label plus=new Label(){Text="+",Left=295,Top=132,Width=22,Height=28,ForeColor=muted};f.Controls.Add(plus);
+    ComboBox key=new ComboBox(){Left=320,Top=130,Width=260,DropDownStyle=ComboBoxStyle.DropDownList,BackColor=bg,ForeColor=white};
+    key.Items.AddRange(EdgeWidgetShortcut.KeyNames().Cast<object>().ToArray());key.SelectedItem=parsed.KeyName;f.Controls.Add(key);
+    CheckBox confirm=new CheckBox(){Text="I've configured this exact shortcut in iCUE.",Left=18,Top=175,Width=560,Height=27,ForeColor=white,AutoSize=false};
+    confirm.Checked=settings.WidgetShortcutConfirmed;f.Controls.Add(confirm);
+    Button help=DialogButton("Corsair setup guide",18,231,180,34);help.Click+=(sender,args)=>Open(EdgeWidgetShortcut.SetupUrl);f.Controls.Add(help);
+    Button save=DialogButton("Save shortcut",443,231,137,34);save.Enabled=confirm.Checked;save.DialogResult=DialogResult.OK;f.Controls.Add(save);
+    Button cancel=DialogButton("Cancel",311,231,124,34);cancel.DialogResult=DialogResult.Cancel;f.Controls.Add(cancel);
+    confirm.CheckedChanged+=(sender,args)=>save.Enabled=confirm.Checked;
+    modifier.SelectedIndexChanged+=(sender,args)=>confirm.Checked=false;key.SelectedIndexChanged+=(sender,args)=>confirm.Checked=false;
+    f.AcceptButton=save;f.CancelButton=cancel;
+    if(f.ShowDialog(this)!=DialogResult.OK||!confirm.Checked)return false;
+    EdgeWidgetShortcut.Chord chord;if(!EdgeWidgetShortcut.TryParse(Convert.ToString(modifier.SelectedItem)+"+"+Convert.ToString(key.SelectedItem),out chord))return false;
+    settings.WidgetShortcut=chord.Display;settings.WidgetShortcutConfirmed=true;Save();status="iCUE shortcut configured: "+chord.Display;Invalidate();return true;
+   }
+  }
+  void InitEdgeTray(){
+   if(edgeTray!=null)return;
+   edgeTrayMenu=new ContextMenuStrip();
+   edgeTrayMenu.Items.Add("Return from iCUE widgets (toggle mode)",null,(sender,args)=>SendEdgeMode(true));
+   edgeTrayMenu.Items.Add("Show AeroGuide (Desktop already active)",null,(sender,args)=>RestoreEdgeDashboard(true));
+   edgeTrayMenu.Items.Add("Configure iCUE shortcut",null,(sender,args)=>{RestoreEdgeDashboard(false);ConfigureEdgeShortcut();});
+   edgeTrayMenu.Items.Add(new ToolStripSeparator());
+   edgeTrayMenu.Items.Add("Exit AeroGuide",null,(sender,args)=>Close());
+   edgeTray=new NotifyIcon(){Icon=brandWindowIcon??SystemIcons.Application,Text="AeroGuide",ContextMenuStrip=edgeTrayMenu,Visible=true};
+   edgeTray.DoubleClick+=(sender,args)=>RestoreEdgeDashboard(true);
+  }
+  void DisposeEdgeTray(){
+   if(restoreEdgeTimer!=null){restoreEdgeTimer.Stop();restoreEdgeTimer.Dispose();restoreEdgeTimer=null;}
+   if(edgeTray!=null){edgeTray.Visible=false;edgeTray.Dispose();edgeTray=null;}
+   if(edgeTrayMenu!=null){edgeTrayMenu.Dispose();edgeTrayMenu=null;}
+  }
+  Screen WidgetReturnScreen(){
+   Screen[] all=Screen.AllScreens;string target=String.IsNullOrEmpty(widgetReturnDisplay)?settings.Display:widgetReturnDisplay;
+   return all.FirstOrDefault(d=>d.DeviceName==target)??all.FirstOrDefault(d=>d.Bounds.Width==2560&&d.Bounds.Height==720);
+  }
+  void RestoreEdgeDashboard(bool notify){
+   if(closing)return;
+   Screen screen=WidgetReturnScreen();
+   if(screen==null&&widgetHandoff){if(notify)MessageBox.Show("Switch iCUE to Desktop first using "+settings.WidgetShortcut+", then show AeroGuide from its tray icon.","XENEON EDGE",MessageBoxButtons.OK,MessageBoxIcon.Information);return;}
+   widgetHandoff=false;widgetDisplayMissing=false;
+   if(screen!=null){
+    settings.Display=screen.DeviceName;
+    Bounds=full?screen.Bounds:new Rectangle(screen.WorkingArea.X+20,screen.WorkingArea.Y+20,Math.Min(screen.WorkingArea.Width-40,1280),Math.Min(screen.WorkingArea.Height-40,420));
+   }
+   if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
+   TopMost=settings.Topmost;Show();Activate();GuideLayout();StoreLayout();
+   status="AeroGuide ready · iCUE shortcut "+settings.WidgetShortcut;Invalidate();
+  }
+  void MonitorEdgeHandoff(){
+   // Some mode changes remove the display from Windows. Keep the dashboard
+   // off the primary monitor while it is disconnected, then restore its
+   // original position when Windows exposes the EDGE again.
+   if(!widgetHandoff||closing||installingUpdate)return;
+   Screen screen=WidgetReturnScreen();
+   if(screen==null){
+    widgetDisplayMissing=true;
+    if(WindowState!=FormWindowState.Minimized)WindowState=FormWindowState.Minimized;
+   }else if(widgetDisplayMissing&&!Application.OpenForms.Cast<Form>().Any(f=>f!=this&&f.Modal)){
+    RestoreEdgeDashboard(false);
+   }
+  }
+  void ScheduleEdgeReturn(){
+   if(restoreEdgeTimer!=null){restoreEdgeTimer.Stop();restoreEdgeTimer.Dispose();}
+   int attempts=0;restoreEdgeTimer=new System.Windows.Forms.Timer(){Interval=500};
+   restoreEdgeTimer.Tick+=(sender,args)=>{
+    attempts++;
+    if((attempts>=2&&WidgetReturnScreen()!=null)||attempts>=12){
+     restoreEdgeTimer.Stop();restoreEdgeTimer.Dispose();restoreEdgeTimer=null;
+     RestoreEdgeDashboard(true);
+    }
+   };restoreEdgeTimer.Start();
+  }
+  void SendEdgeMode(bool returning){
+   if(installingUpdate||closing)return;
+   EdgeWidgetShortcut.Chord chord;
+   if(!settings.WidgetShortcutConfirmed||!EdgeWidgetShortcut.TryParse(settings.WidgetShortcut,out chord)){
+    if(!ConfigureEdgeShortcut())return;
+    if(!EdgeWidgetShortcut.TryParse(settings.WidgetShortcut,out chord))return;
+   }
+   if(!EdgeWidgetShortcut.ICueRunning()){
+    MessageBox.Show(this,"Open CORSAIR iCUE and leave it running. Confirm the Switch Display Mode shortcut in the XENEON EDGE Screen Setup.","iCUE is not running",MessageBoxButtons.OK,MessageBoxIcon.Information);return;
+   }
+   if((DateTime.UtcNow-lastWidgetRequest).TotalMilliseconds<900)return;
+   lastWidgetRequest=DateTime.UtcNow;
+   if(!returning){widgetReturnDisplay=settings.Display;widgetDisplayMissing=false;}
+   bool previousHandoff=widgetHandoff,wasTop=TopMost;
+   // Do not minimize or close: the window stays where it was when iCUE
+   // displays its own widgets. Never assume a shortcut dispatch proves mode.
+   widgetHandoff=true;TopMost=false;
+   try{
+    EdgeWidgetShortcut.Send(chord.Display);
+    status="iCUE shortcut sent · "+chord.Display+" toggles Desktop / Widgets";Invalidate();
+    if(returning)ScheduleEdgeReturn();
+   }catch(Exception ex){
+    widgetHandoff=previousHandoff;TopMost=wasTop;status="iCUE shortcut not sent";
+    MessageBox.Show(this,ex.Message,"XENEON EDGE",MessageBoxButtons.OK,MessageBoxIcon.Warning);Invalidate();
+   }
+  }
+
   Control storeView=null;object storeCore=null;
   bool storeMode=false,storeReady=false,storeBusy=false;
   string storeUrl=SteamStoreNavigation.Home,storeFailure="";
@@ -1502,15 +1693,16 @@ namespace AeroGuide {
    SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.UserPaint|ControlStyles.ResizeRedraw,true);
    try{if(File.Exists(Store.KeyPath))key=Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(Store.KeyPath),null,DataProtectionScope.CurrentUser));}catch{key="";}
    try{brandIconStream=new MemoryStream(Convert.FromBase64String(Brand.IconData));brandWindowIcon=new System.Drawing.Icon(brandIconStream,64,64);Icon=brandWindowIcon;brandLogo=brandWindowIcon.ToBitmap();}catch{}
-   FormClosed+=(sender,args)=>{if(brandLogo!=null)brandLogo.Dispose();if(brandWindowIcon!=null)brandWindowIcon.Dispose();if(brandIconStream!=null)brandIconStream.Dispose();};
+   FormClosed+=(sender,args)=>{DisposeEdgeTray();if(brandLogo!=null)brandLogo.Dispose();if(brandWindowIcon!=null)brandWindowIcon.Dispose();if(brandIconStream!=null)brandIconStream.Dispose();};
    SelectDisplay();MouseDown+=ClickAt;
+   Activated+=(sender,args)=>{if(widgetHandoff&&(DateTime.UtcNow-lastWidgetRequest).TotalSeconds>1&&WidgetReturnScreen()!=null){RestoreEdgeDashboard(false);}};
    MouseMove+=(s,e)=>{PointF p=DesignPoint(e.Location);if(wheelDragging){WheelMove(p);Cursor=Cursors.Hand;}else Cursor=hits.Any(h=>h.Rect.Contains(p))||(WheelShown&&WheelTouchArea.Contains(p))?Cursors.Hand:Cursors.Default;};
    MouseUp+=(s,e)=>{if(wheelDragging)WheelEnd(DesignPoint(e.Location));};
    MouseCaptureChanged+=(s,e)=>{if(wheelDragging&&!Capture){wheelDragging=false;wheelTarget=Math.Round(wheelPosition);ResetWheelIdle();}};
    MouseWheel+=(s,e)=>{PointF p=DesignPoint(e.Location);if(WheelShown&&new RectangleF(868,64,396,250).Contains(p)&&e.Delta!=0)MoveWheel(e.Delta>0?-1:1);};
    wheelTimer.Interval=25;wheelTimer.Tick+=WheelAnimation;wheelTimer.Start();
    KeyDown+=(s,e)=>{if(guideView!=null&&guideView.ContainsFocus||storeView!=null&&storeView.ContainsFocus)return;if(e.KeyCode==Keys.F11){ToggleFull();e.Handled=true;}if(e.KeyCode==Keys.Escape){if(full)ToggleFull();else Close();e.Handled=true;}};
-   tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{StartScan();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>{GuideLayout();StoreLayout();};FormClosing+=(s,e)=>{if(installingUpdate){if(updateCancel!=null)updateCancel.Cancel();e.Cancel=true;updateMessage="Canceling update…";Invalidate();return;}closing=true;tick.Stop();wheelTimer.Stop();Save();foreach(Bitmap b in wheelCovers.Values)if(b!=null)b.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(storeView!=null){try{storeView.Dispose();}catch{}storeView=null;}storeCore=null;if(panorama!=null){panorama.Dispose();panorama=null;}ClearPocketRasters();ClearLibraryTiles();foreach(Artwork a in artCache.Values)a.Dispose();};
+   tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{InitEdgeTray();StartScan();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>{GuideLayout();StoreLayout();};FormClosing+=(s,e)=>{if(installingUpdate){if(updateCancel!=null)updateCancel.Cancel();e.Cancel=true;updateMessage="Canceling update…";Invalidate();return;}closing=true;tick.Stop();wheelTimer.Stop();Save();foreach(Bitmap b in wheelCovers.Values)if(b!=null)b.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(storeView!=null){try{storeView.Dispose();}catch{}storeView=null;}storeCore=null;if(panorama!=null){panorama.Dispose();panorama=null;}ClearPocketRasters();ClearLibraryTiles();foreach(Artwork a in artCache.Values)a.Dispose();};
   }
   void SelectDisplay(){
    Screen[] screens=Screen.AllScreens;Screen screen=screens.FirstOrDefault(s=>s.DeviceName==settings.Display);
@@ -1542,6 +1734,7 @@ namespace AeroGuide {
    });
   }
   void OnTick(object sender,EventArgs e){
+   MonitorEdgeHandoff();
    if(settings.AutoUpdate&&DateTime.UtcNow>=nextUpdateCheck)CheckForUpdate(false);
    DateTime now=DateTime.Now;int secs=(int)Math.Max(0,Math.Min(5,(now-lastTick).TotalSeconds));lastTick=now;
    if(running!=""&&secs>0){Profile p=ProfileFor(running);if(p!=null)p.TrackedSeconds+=secs;}
@@ -1610,7 +1803,8 @@ namespace AeroGuide {
    if(tab=="Overview")PaintOverview(g);else if(tab=="Library")PaintLibrary(g);else if(tab=="Achievements")PaintAchievements(g);else if(tab=="Intel")PaintIntel(g);else PaintSettings(g);
    Line(g,border,16,326,1264,326);
    TextAt(g,status,18,332,620,23,11,muted);
-   TextAt(g,"F11  Fullscreen   ·   Touch to interact",638,332,325,23,11,muted,false,true);
+   TextAt(g,"F11  Fullscreen",638,332,134,23,11,muted,false,true);
+   DrawButton(g,"iCUE Widgets",779,329,186,27,()=>SendEdgeMode(false),true);
    if(pendingUpdate!=null)DrawButton(g,installingUpdate?"Cancel update":"Update "+pendingUpdate.Tag,974,329,166,27,UpdateButton,true);
    TextAt(g,DateTime.Now.ToString("h:mm tt"),1145,330,117,26,15,white,true,true);
   }
@@ -1827,8 +2021,9 @@ namespace AeroGuide {
   }
   void PaintSettings(Graphics g){
    Panel(g,16,64,604,250);Panel(g,632,64,632,250);DrawLabel(g,"DISPLAY & BEHAVIOR",30,76,300);
+   DrawButton(g,"iCUE shortcut",434,71,170,27,()=>ConfigureEdgeShortcut());
    TextAt(g,"Display: "+settings.Display,30,102,380,35,17,white,true);DrawButton(g,"Choose display",434,103,170,32,ChooseDisplay,true);
-   TextAt(g,"Keep dashboard above other windows",30,145,360,32,14,white);DrawButton(g,settings.Topmost?"ON":"OFF",434,145,170,32,()=>{settings.Topmost=!settings.Topmost;TopMost=settings.Topmost;Save();},settings.Topmost);
+   TextAt(g,"Keep dashboard above other windows",30,145,360,32,14,white);DrawButton(g,settings.Topmost?"ON":"OFF",434,145,170,32,()=>{settings.Topmost=!settings.Topmost;TopMost=!widgetHandoff&&settings.Topmost;Save();},settings.Topmost);
    TextAt(g,"Follow the running Steam game",30,185,360,32,14,white);DrawButton(g,settings.AutoFollow?"ON":"OFF",434,185,170,32,()=>{settings.AutoFollow=!settings.AutoFollow;if(settings.AutoFollow&&running!="")Choose(running,false);Save();},settings.AutoFollow);
    TextAt(g,"Hide secret achievement spoilers",30,225,360,32,14,white);DrawButton(g,settings.SpoilerSafe?"ON":"OFF",434,225,170,32,()=>{settings.SpoilerSafe=!settings.SpoilerSafe;Save();},settings.SpoilerSafe);
    DrawButton(g,"Open data folder",30,273,220,28,()=>{Directory.CreateDirectory(Store.Root);Open(Store.Root);});
