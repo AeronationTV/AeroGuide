@@ -1,0 +1,12 @@
+/build/
+/AeroGuide.exe
+/AeroGuide.Core.exe
+/AeroGuide_v*_Windows_x64.zip
+/SHA256SUMS.txt
+*.dpapi
+profiles.json
+profiles.json.bak
+youtube-webview-profile/
+artwork-v*/
+*.user
+*.log

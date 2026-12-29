@@ -1,0 +1,63 @@
+name: Build and publish AeroGuide
+on:
+  push:
+    branches: [main]
+    paths: ['version.txt', '.github/workflows/release.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: aeroguide-release
+  cancel-in-progress: false
+jobs:
+  windows-tests:
+    runs-on: windows-latest
+    if: github.repository == 'AeronationTV/AeroGuide' && github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile and run updater tests on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          if (!(Test-Path $csc)) { throw '.NET Framework compiler unavailable' }
+          New-Item -ItemType Directory -Force build | Out-Null
+          & $csc /nologo /target:exe /platform:x64 /codepage:65001 /main:AeroGuide.UpdaterTests /r:System.dll /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Security.dll /r:System.IO.Compression.dll /out:build/UpdaterTests.exe src/AeroGuide.cs src/UpdaterTests.cs
+          if ($LASTEXITCODE -ne 0) { throw 'Core compilation failed' }
+          & .\build\UpdaterTests.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Updater tests failed' }
+  build-release:
+    needs: windows-tests
+    runs-on: ubuntu-latest
+    if: github.repository == 'AeronationTV/AeroGuide' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build and verify native x64 launcher
+        run: |
+          set -euo pipefail
+          python3 src/build_launcher.py
+          gcc -O2 src/test_launcher.c -o build/test_launcher
+          for mode in 0 1 2; do build/test_launcher AeroGuide.exe src/AeroGuide.cs "$mode"; done
+          python3 src/test_artwork_geometry.py
+          python3 src/package_release.py
+      - name: Publish new stable version (never overwrite an existing release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(tr -d '\r\n' < version.txt)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag already exists; refuse to replace published assets."
+            exit 0
+          fi
+          gh release create "$tag" AeroGuide.exe "AeroGuide_v${version}_Windows_x64.zip" SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "AeroGuide $tag" \
+            --notes "Windows x64 launcher and portable package. GitHub's release asset SHA-256 digest is used by the in-app updater." --latest
