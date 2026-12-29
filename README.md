@@ -1,4 +1,4 @@
-# AeroGuide v5.4.0 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.4.1 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
@@ -41,6 +41,12 @@ If browser files are missing, extract the complete new release package. If the E
 
 The selected game's existing Steam hero art (or available cover art) now forms a continuous, color-themed panorama across the navigation, content-panel gutters, and footer. The achievement panels, library, Intel and case display use additional real artwork only in available spaces; translucent dark surfaces and gradients keep text and controls readable. The YouTube browser itself stays unmodified. The panorama and artwork crops are cached per title, so the wheel shimmer does not repeatedly rescale large images. If Steam has no usable artwork, the original dark game-color theme remains. The app reuses the existing local/Steam CDN artwork cache, not new generated art.
 
+## Library and Steam Store
+
+The Library keeps its original ten game tiles in a five-column, two-row grid, with the same title/status labels, selection border, paging, search and hit targets. Each Steam game uses its own existing hero/background art from the same loader used on the overview, with cover art as fallback, a dark reading overlay, and the original plain tile when no artwork is available. Only visible-page tiles are loaded, with a bounded per-game raster cache and background loading.
+
+The **Steam Store** button switches to a real, embedded WebView2 browser displaying the official public Steam Store. Home, back, search, reload and Open browser remain accessible above it. **My Library** switches back without resetting the library's search or page; switching to Store again retains its browsing session. Store and YouTube use isolated WebView2 profiles. The Store confines top-level navigation to the official HTTPS Store, disables embedded downloads and unnecessary permissions, and directs sign-in, account and checkout to the regular browser. No Steam credentials or API keys are injected into the Store browser.
+
 ## Installed-game case wheel and reviews
 
 - Swipe the carousel to browse, use the arrow buttons or mouse wheel, or tap a neighboring case to bring it to the center. The wheel wraps around and animates between cases. Each case is an original projected 3D box with visible depth, a top edge, spine and shadow. Off-center cases have a subtle moving cover reflection; the focused case stays steady and bright.
@@ -70,4 +76,4 @@ The original teal compass / A logo is embedded as the compiled app's multi-resol
 
 ## Source and compilation
 
-On Windows with PowerShell 7, the .NET SDK and the in-box .NET Framework compiler, run `pwsh -File src/Build-Release.ps1` from the repository. The script verifies the signed official SDK package before compiling and places all files into build/release-VERSION. Run `pwsh -File src/Build-Installer.ps1` to build the official MSI, then `python src/package_release.py` for the portable ZIP and checksum manifest. The optional -TestInstall switch is only for a fresh, disposable CI runner. Windows updater metadata tests exercise version gating and canonical release URL validation. The Windows tests also check ultrawide artwork crop geometry, matching partial wheel-repaint coordinates, portrait fallback color, and text contrast against a bright artwork fixture. Projected case geometry and asset paths are tested separately. Live Windows UI, Steam account access and YouTube playback on physical EDGE hardware still require device testing.
+On Windows with PowerShell 7, the .NET SDK and the in-box .NET Framework compiler, run `pwsh -File src/Build-Release.ps1` from the repository. The script verifies the signed official SDK package before compiling and places all files into build/release-VERSION. Run `pwsh -File src/Build-Installer.ps1` to build the official MSI, then `python src/package_release.py` for the portable ZIP and checksum manifest. The optional -TestInstall switch is only for a fresh, disposable CI runner. Windows updater metadata tests exercise version gating and canonical release URL validation. The Windows tests also check ultrawide artwork crop geometry, matching partial wheel-repaint coordinates, portrait fallback color, text contrast against bright artwork, exact Library tile proportions, distinct game art, hero preference and Store navigation URL policy. Projected case geometry and asset paths are tested separately. Live Windows UI, Steam account access and YouTube playback on physical EDGE hardware still require device testing.

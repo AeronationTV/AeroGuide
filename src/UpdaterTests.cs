@@ -11,7 +11,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.4.0"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.4.1"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -51,6 +51,39 @@ namespace AeroGuide {
     }
    }
   }
+  static void CheckLibrary(){
+   Color bg=ColorTranslator.FromHtml("#0B1017"),muted=ColorTranslator.FromHtml("#9BAFBE"),white=ColorTranslator.FromHtml("#F1F7FA");
+   using(Bitmap hero=new Bitmap(320,90))using(Bitmap cover=new Bitmap(60,90))using(Bitmap second=new Bitmap(320,90)){
+    using(Graphics g=Graphics.FromImage(hero))g.Clear(Color.White);
+    using(Graphics g=Graphics.FromImage(cover))g.Clear(Color.Red);
+    using(Graphics g=Graphics.FromImage(second))g.Clear(Color.Cyan);
+    Expect(Object.ReferenceEquals(ArtworkScene.SceneImage(hero,cover),hero),"library and main display prefer the same hero artwork");
+    using(Bitmap tile=ArtworkScene.RenderLibraryTile(hero,cover,bg))
+    using(Bitmap fallback=ArtworkScene.RenderLibraryTile(null,cover,bg))
+    using(Bitmap other=ArtworkScene.RenderLibraryTile(second,null,bg)){
+     Expect(tile.Width==474&&tile.Height==104,"library tile retains exact existing 237 x 52 design size at EDGE resolution");
+     var crop=ArtworkScene.CoverSource(320,90,474,104);
+     Expect(Math.Abs(crop.Width/crop.Height-474f/104f)<0.001f,"library hero crop preserves aspect ratio");
+     Color sample=tile.GetPixel(440,20),red=fallback.GetPixel(440,20),cyan=other.GetPixel(440,20);
+     Expect(sample.G>bg.G+45&&red.R>red.G+35&&cyan.G>cyan.R+35,"library tiles show distinct matching game art and portrait fallback");
+     bool readable=true;
+     for(int x=18;x<=456;x+=5) {
+      for(int y=6;y<=55;y+=3)if(Contrast(white,tile.GetPixel(x,y))<4.5)readable=false;
+      for(int y=56;y<=93;y+=3)if(Contrast(muted,tile.GetPixel(x,y))<4.5)readable=false;
+     }
+     Expect(readable,"library title and status text keep 4.5:1 contrast over bright game art");
+    }
+    Expect(ArtworkScene.RenderLibraryTile(null,null,bg)==null,"missing art leaves the original tile fallback");
+   }
+   Expect(SteamStoreNavigation.Allowed(SteamStoreNavigation.Home),"official Steam Store home allowed");
+   Expect(SteamStoreNavigation.Allowed("https://store.steampowered.com/app/620/Portal_2/"),"official game Store page allowed");
+   Expect(SteamStoreNavigation.Allowed("https://store.steampowered.com/agecheck/app/620/"),"official age-check allowed");
+   string search=SteamStoreNavigation.Search("Portal & puzzles");
+   Expect(search=="https://store.steampowered.com/search/?term=Portal%20%26%20puzzles"&&SteamStoreNavigation.Allowed(search),"Steam Store search is encoded and scoped");
+   Expect(!SteamStoreNavigation.Allowed("http://store.steampowered.com/")&&!SteamStoreNavigation.Allowed("https://store.steampowered.com.example.com/")&&!SteamStoreNavigation.Allowed("https://store.steampowered.com:8443/"),"untrusted Store hosts, non-HTTPS and alternate ports rejected");
+   Expect(!SteamStoreNavigation.Allowed("https://login.steampowered.com/")&&!SteamStoreNavigation.Allowed("https://store.steampowered.com/login/")&&!SteamStoreNavigation.Allowed("https://store.steampowered.com/%63heckout/")&&!SteamStoreNavigation.Allowed("https://store.steampowered.com/cart/"),"account and checkout navigation stays in regular browser");
+   Expect(!SteamStoreNavigation.Allowed("steam://store/620")&&!SteamStoreNavigation.Allowed("file:///C:/Users/test")&&!SteamStoreNavigation.Allowed("https://user@store.steampowered.com/"),"external protocols and userinfo blocked in Store");
+  }
   static int Main(string[] args){
    if(args.Length==5&&args[0]=="--verify-msi"){
     string path=args[1];Version version=new Version(args[2]);long size=Int64.Parse(args[3]);string digest=args[4];
@@ -61,29 +94,30 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.4.1/AeroGuide_v5.4.1_Windows_x64.msi";
-   Version current=new Version("5.4.0");
-   var release=ReleaseUpdater.Parse(Fixture("v5.4.1",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.4.1"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.4.0",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.4.2/AeroGuide_v5.4.2_Windows_x64.msi";
+   Version current=new Version("5.4.1");
+   var release=ReleaseUpdater.Parse(Fixture("v5.4.2",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.4.2"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.4.1",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.4.1",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.4.1",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.4.1","",url),"missing digest rejected");
-   Reject(Fixture("v5.4.1",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.4.1",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.4.1",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.4.1",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.4.1",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.4.1",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.4.1",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.4.2",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.4.2",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.4.2","",url),"missing digest rejected");
+   Reject(Fixture("v5.4.2",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.4.2",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.4.2",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.4.2",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.4.2",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.4.2",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.4.2",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.4.1",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.4.2",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://user@github.com/test")),"userinfo in redirect rejected");
    CheckArtwork();
+   CheckLibrary();
    return 0;
   }
  }

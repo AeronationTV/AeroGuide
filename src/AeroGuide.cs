@@ -38,7 +38,7 @@ namespace AeroGuide {
  }
  // Trusted update channel: no API key, cookies, arbitrary mirrors or user-supplied URLs.
  static class ReleaseUpdater {
-  public const string Current="5.4.0";
+  public const string Current="5.4.1";
   public const string Repository="AeronationTV/AeroGuide";
   public const string ReleasesPage="https://github.com/"+Repository+"/releases";
   const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
@@ -320,6 +320,24 @@ namespace AeroGuide {
  // Repaint only the needed crop during the animated case-wheel updates.
  static class ArtworkScene {
   public const int Width=2560,Height=720;
+  internal const int LibraryTileWidth=474,LibraryTileHeight=104;
+  internal static Bitmap SceneImage(Bitmap hero,Bitmap cover){return hero??cover;}
+  // These are the exact existing 237 x 52 design-unit tile dimensions at EDGE resolution.
+  internal static Bitmap RenderLibraryTile(Bitmap hero,Bitmap cover,Color bg){
+   Bitmap image=SceneImage(hero,cover);if(image==null)return null;
+   Bitmap result=new Bitmap(LibraryTileWidth,LibraryTileHeight,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+   try{using(Graphics g=Graphics.FromImage(result)){
+    RectangleF area=new RectangleF(0,0,LibraryTileWidth,LibraryTileHeight);
+    g.InterpolationMode=InterpolationMode.HighQualityBicubic;Crop(g,image,area);
+    // The same landscape hero used on the main display shines through the tile.
+    // Keep the existing white title readable and protect the smaller muted status row.
+    using(var shade=new LinearGradientBrush(area,Color.FromArgb(184,bg),Color.FromArgb(160,bg),0f))g.FillRectangle(shade,area);
+    using(var bottom=new LinearGradientBrush(area,Color.Transparent,Color.FromArgb(151,bg),90f)){
+     bottom.InterpolationColors=new ColorBlend(){Positions=new[]{0f,0.33f,0.51f,0.62f,1f},Colors=new[]{Color.FromArgb(0,bg),Color.FromArgb(8,bg),Color.FromArgb(123,bg),Color.FromArgb(151,bg),Color.FromArgb(151,bg)}};
+     g.FillRectangle(bottom,area);
+    }
+   }return result;}catch{result.Dispose();throw;}
+  }
   internal static RectangleF CoverSource(int iw,int ih,float w,float h){
    if(iw<=0||ih<=0||w<=0||h<=0)return RectangleF.Empty;
    float scale=Math.Max(w/iw,h/ih);
@@ -341,7 +359,7 @@ namespace AeroGuide {
      g.InterpolationMode=InterpolationMode.HighQualityBicubic;
      RectangleF all=new RectangleF(0,0,Width,Height);
      using(var tint=new LinearGradientBrush(all,Mix(bg,accent,0.18f),bg,0f))g.FillRectangle(tint,all);
-     Bitmap art=hero??cover;
+     Bitmap art=SceneImage(hero,cover);
      if(art!=null){
       // Cover-crop, never stretch. Portrait-only artwork serves as an ambient crop;
       // the existing physical case and cover tiles still show the uncropped image.
@@ -552,6 +570,15 @@ namespace AeroGuide {
    Bitmap art=FindCover(root,id);if(art==null)return null;
    try{float ratio=Math.Min(1f,450f/Math.Max(art.Width,art.Height));return new Bitmap(art,Math.Max(1,(int)(art.Width*ratio)),Math.Max(1,(int)(art.Height*ratio)));}finally{art.Dispose();}
   }
+  public static Bitmap LoadLibraryTile(string root,string id,Color background,out bool heroFound){
+   heroFound=false;if(!Regex.IsMatch(id??"",@"^\d{1,10}$"))return null;
+   Bitmap hero=null,cover=null;
+   try{
+    hero=FindHero(root,id);heroFound=hero!=null;
+    if(hero==null)cover=FindCover(root,id);
+    return ArtworkScene.RenderLibraryTile(hero,cover,background);
+   }finally{if(hero!=null)hero.Dispose();if(cover!=null)cover.Dispose();}
+  }
   public static Artwork Load(string root,string id){
    Artwork art=new Artwork();art.Accent=Fallback(id);
    if(!Regex.IsMatch(id??"",@"^\d{1,10}$"))return art;
@@ -574,6 +601,23 @@ namespace AeroGuide {
    if(!Ready())throw new InvalidOperationException("Extract the complete official AeroGuide package, including the WebView2 DLLs.");
    return typeof(Microsoft.Web.WebView2.WinForms.WebView2);
   }
+ }
+ // In-app Store is for browsing public Steam pages. Account and checkout
+ // stay in the user's regular browser; no Steam credentials are imported.
+ static class SteamStoreNavigation {
+  internal const string Home="https://store.steampowered.com/";
+  internal static bool Allowed(string url){
+   Uri u;if(!Uri.TryCreate(url,UriKind.Absolute,out u)||u.Scheme!="https"||!u.IsDefaultPort||!String.IsNullOrEmpty(u.UserInfo)||!u.IdnHost.Equals("store.steampowered.com",StringComparison.OrdinalIgnoreCase))return false;
+   string path;
+   try{path=Uri.UnescapeDataString(u.AbsolutePath).Replace('\\','/').ToLowerInvariant();}catch{return false;}
+   if(path.Contains("%")||path.Contains("//")||path.Contains("/../")||path.Contains("/./"))return false;
+   // Restrict account and purchase entry points. Public app, search, curated
+   // collections, wishlist previews and age gates remain browseable.
+   string[] segments=path.Split(new[]{'/'},StringSplitOptions.RemoveEmptyEntries);
+   string[] restricted={"login","logout","account","checkout","cart","join","register","wallet","accountdata","twofactor","purchase","payment"};
+   return !segments.Any(p=>restricted.Contains(p,StringComparer.OrdinalIgnoreCase));
+  }
+  internal static string Search(string query){return Home+"search/?term="+Uri.EscapeDataString((query??"").Trim());}
  }
  class Hit {public RectangleF Rect;public Action Action;public Hit(RectangleF r,Action a){Rect=r;Action=a;}}
  // The original AeroGuide mark is embedded for the window header and icon.
@@ -1280,6 +1324,94 @@ namespace AeroGuide {
    }else DrawButton(g,"Open in browser",x+20,254,w-40,39,GuideExternal);
   }
 
+  Control storeView=null;object storeCore=null;
+  bool storeMode=false,storeReady=false,storeBusy=false;
+  string storeUrl=SteamStoreNavigation.Home,storeFailure="";
+  void StoreLayout(){
+   if(storeView==null||storeView.IsDisposed)return;
+   if(tab!="Library"||!storeMode||!storeReady){if(storeView.Visible)storeView.Hide();return;}
+   float s=Math.Min(ClientSize.Width/1280f,ClientSize.Height/360f);if(s<=0)return;
+   float lx=(ClientSize.Width-1280*s)/2f,ly=(ClientSize.Height-360*s)/2f;
+   Rectangle r=new Rectangle((int)Math.Round(lx+30*s),(int)Math.Round(ly+120*s),Math.Max(1,(int)Math.Round(1219*s)),Math.Max(1,(int)Math.Round(182*s)));
+   if(storeView.Bounds!=r)storeView.Bounds=r;
+   if(!storeView.Visible){storeView.Show();storeView.BringToFront();}
+  }
+  void ToggleLibraryStore(){
+   storeMode=!storeMode;GuideLayout();StoreLayout();Invalidate();
+   if(storeMode&&!storeReady&&!storeBusy)EnableStore();
+  }
+  void StoreFail(string message){
+   storeFailure=message;storeReady=false;storeCore=null;
+   if(storeView!=null){try{Controls.Remove(storeView);storeView.Dispose();}catch{}storeView=null;}
+   Invalidate();
+  }
+  async void EnableStore(){
+   if(storeBusy||storeReady||closing)return;
+   if(!GuideSdk.Ready()){StoreFail("WebView2 files are missing. Install the complete AeroGuide package.");return;}
+   storeBusy=true;storeFailure="";Invalidate();
+   try{
+    Type type=GuideSdk.LoadControlType();storeView=(Control)Activator.CreateInstance(type);
+    PropertyInfo creation=type.GetProperty("CreationProperties");
+    if(creation!=null&&creation.CanWrite){
+     object props=Activator.CreateInstance(creation.PropertyType);SetMember(props,"UserDataFolder",Path.Combine(Store.Root,"steam-store-webview-profile"));creation.SetValue(storeView,props,null);
+    }
+    TrySetMember(storeView,"DefaultBackgroundColor",Color.FromArgb(16,18,23));
+    storeView.Visible=false;storeView.TabStop=true;storeView.Bounds=new Rectangle(0,0,640,360);Controls.Add(storeView);storeView.CreateControl();IntPtr storeHandle=storeView.Handle;
+    MethodInfo init=type.GetMethods().Where(m=>m.Name=="EnsureCoreWebView2Async").OrderBy(m=>m.GetParameters().Length).FirstOrDefault();
+    if(init==null)throw new MissingMethodException("WebView2 initialization");
+    Task setup=(Task)init.Invoke(storeView,new object[init.GetParameters().Length]);await setup;
+    if(closing||IsDisposed)return;
+    storeCore=GetMember(storeView,"CoreWebView2");if(storeCore==null)throw new InvalidOperationException("Store browser did not initialize.");
+    object webSettings=GetMember(storeCore,"Settings");
+    TrySetMember(webSettings,"IsWebMessageEnabled",false);TrySetMember(webSettings,"AreHostObjectsAllowed",false);
+    TrySetMember(webSettings,"AreDevToolsEnabled",false);TrySetMember(webSettings,"IsStatusBarEnabled",false);
+    WatchEvent(storeCore,"NavigationStarting",(sender,args)=>{
+     string url=Convert.ToString(GetMember(args,"Uri"),CultureInfo.InvariantCulture);
+     if(!SteamStoreNavigation.Allowed(url)){TrySetMember(args,"Cancel",true);status="Steam account, checkout and external pages: use Open browser.";Invalidate();}
+    });
+    WatchEvent(storeCore,"NewWindowRequested",(sender,args)=>{
+     TrySetMember(args,"Handled",true);string url=Convert.ToString(GetMember(args,"Uri"),CultureInfo.InvariantCulture);
+     if(SteamStoreNavigation.Allowed(url)&&GetBool(args,"IsUserInitiated"))StoreNavigate(url);
+     else{status="Use Open browser for account, checkout or external pages.";Invalidate();}
+    });
+    WatchEvent(storeCore,"PermissionRequested",(sender,args)=>{
+     PropertyInfo p=args.GetType().GetProperty("State");if(p!=null&&p.CanWrite)try{p.SetValue(args,Enum.Parse(p.PropertyType,"Deny"),null);}catch{}
+    });
+    WatchEvent(storeCore,"DownloadStarting",(sender,args)=>TrySetMember(args,"Cancel",true));
+    WatchEvent(storeCore,"SourceChanged",(sender,args)=>{
+     if(storeCore==null||closing)return;string url=Convert.ToString(GetMember(storeCore,"Source"),CultureInfo.InvariantCulture);if(SteamStoreNavigation.Allowed(url))storeUrl=url;
+    });
+    WatchEvent(storeCore,"NavigationCompleted",(sender,args)=>{
+     if(!GetBool(args,"IsSuccess")){status="Steam Store page not loaded. Reload or open in browser.";Invalidate();}
+    });
+    storeReady=true;TrySetMember(storeView,"ZoomFactor",0.80d);StoreLayout();StoreNavigate(storeUrl);Invalidate();
+   }catch(Exception ex){if(!closing)StoreFail(ex.GetBaseException().Message);}
+   finally{storeBusy=false;if(!closing&&!IsDisposed)Invalidate();}
+  }
+  void StoreNavigate(string url){
+   if(!SteamStoreNavigation.Allowed(url))return;storeUrl=url;
+   if(storeReady&&storeCore!=null){try{CallMember(storeCore,"Navigate",url);}catch(Exception ex){status="Steam Store navigation failed: "+ex.GetBaseException().Message;}Invalidate();}
+   else if(!storeBusy)EnableStore();
+  }
+  void StoreSearch(){
+   string query=Prompt("Search Steam Store","Game name or search term","",false);
+   if(!String.IsNullOrWhiteSpace(query))StoreNavigate(SteamStoreNavigation.Search(query));
+  }
+  void StoreExternal(){Open(SteamStoreNavigation.Allowed(storeUrl)?storeUrl:SteamStoreNavigation.Home);}
+  void StoreBack(){if(storeReady&&storeCore!=null&&GetBool(storeCore,"CanGoBack"))CallMember(storeCore,"GoBack");}
+  void StoreReload(){if(storeReady&&storeCore!=null)CallMember(storeCore,"Reload");else EnableStore();}
+  void PaintStore(Graphics g){
+   DrawLabel(g,"STEAM STORE",30,76,220);TextAt(g,"Browse games · sign in and check out in your browser",30,97,465,21,13,muted);
+   DrawButton(g,"My Library",510,77,190,34,ToggleLibraryStore,true);
+   DrawButton(g,"‹ Back",710,77,56,34,StoreBack);DrawButton(g,"Home",774,77,86,34,()=>StoreNavigate(SteamStoreNavigation.Home));
+   DrawButton(g,"Search",868,77,104,34,StoreSearch);DrawButton(g,"Reload",980,77,110,34,StoreReload);DrawButton(g,"Open browser",1098,77,151,34,StoreExternal);
+   if(storeReady)return;
+   Rect(g,Mix(bg,panel,0.25f),30,120,1219,182,6);ArtworkPocket(g,SceneImage,30,120,1219,182,0.76f);
+   TextAt(g,storeBusy?"Opening Steam Store…":storeFailure!=""?"Steam Store could not open":"Steam Store",44,142,1191,38,24,white,true,true);
+   TextAt(g,storeFailure!=""?storeFailure:"Browse and search the official Steam Store here.",50,185,1179,48,14,muted,false,true,true);
+   if(!storeBusy){DrawButton(g,"Retry",424,250,210,35,EnableStore,true);DrawButton(g,"Open in browser",646,250,210,35,StoreExternal);}
+  }
+
   readonly Color bg=ColorTranslator.FromHtml("#0B1017"),panel=ColorTranslator.FromHtml("#131D29"),border=ColorTranslator.FromHtml("#263747"),muted=ColorTranslator.FromHtml("#9BAFBE"),white=ColorTranslator.FromHtml("#F1F7FA"),gold=ColorTranslator.FromHtml("#F2C172"),green=ColorTranslator.FromHtml("#74E2A5");
   Color cyan=ColorTranslator.FromHtml("#64E4EB");
   readonly Settings settings=Store.Load();readonly List<Hit> hits=new List<Hit>();readonly System.Windows.Forms.Timer tick=new System.Windows.Forms.Timer();
@@ -1295,7 +1427,7 @@ namespace AeroGuide {
   Bitmap panorama=null;Artwork panoramaArt=null;string panoramaId=null;Color panoramaAccent=Color.Empty;
   readonly Dictionary<string,Bitmap> pocketRasters=new Dictionary<string,Bitmap>();
   void ClearPocketRasters(){foreach(Bitmap b in pocketRasters.Values)b.Dispose();pocketRasters.Clear();}
-  Bitmap SceneImage{get{Artwork a=CurrentArt;return a==null?null:(a.Hero??a.Cover);}}
+  Bitmap SceneImage{get{Artwork a=CurrentArt;return a==null?null:ArtworkScene.SceneImage(a.Hero,a.Cover);}}
   void EnsurePanorama(){
    string id=settings.Selected??"";Artwork a=CurrentArt;
    if(panorama!=null&&panoramaId==id&&Object.ReferenceEquals(panoramaArt,a)&&panoramaAccent==cyan)return;
@@ -1377,8 +1509,8 @@ namespace AeroGuide {
    MouseCaptureChanged+=(s,e)=>{if(wheelDragging&&!Capture){wheelDragging=false;wheelTarget=Math.Round(wheelPosition);ResetWheelIdle();}};
    MouseWheel+=(s,e)=>{PointF p=DesignPoint(e.Location);if(WheelShown&&new RectangleF(868,64,396,250).Contains(p)&&e.Delta!=0)MoveWheel(e.Delta>0?-1:1);};
    wheelTimer.Interval=25;wheelTimer.Tick+=WheelAnimation;wheelTimer.Start();
-   KeyDown+=(s,e)=>{if(guideView!=null&&guideView.ContainsFocus)return;if(e.KeyCode==Keys.F11){ToggleFull();e.Handled=true;}if(e.KeyCode==Keys.Escape){if(full)ToggleFull();else Close();e.Handled=true;}};
-   tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{StartScan();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>GuideLayout();FormClosing+=(s,e)=>{if(installingUpdate){if(updateCancel!=null)updateCancel.Cancel();e.Cancel=true;updateMessage="Canceling update…";Invalidate();return;}closing=true;tick.Stop();wheelTimer.Stop();Save();foreach(Bitmap b in wheelCovers.Values)if(b!=null)b.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(panorama!=null){panorama.Dispose();panorama=null;}ClearPocketRasters();foreach(Artwork a in artCache.Values)a.Dispose();};
+   KeyDown+=(s,e)=>{if(guideView!=null&&guideView.ContainsFocus||storeView!=null&&storeView.ContainsFocus)return;if(e.KeyCode==Keys.F11){ToggleFull();e.Handled=true;}if(e.KeyCode==Keys.Escape){if(full)ToggleFull();else Close();e.Handled=true;}};
+   tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{StartScan();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>{GuideLayout();StoreLayout();};FormClosing+=(s,e)=>{if(installingUpdate){if(updateCancel!=null)updateCancel.Cancel();e.Cancel=true;updateMessage="Canceling update…";Invalidate();return;}closing=true;tick.Stop();wheelTimer.Stop();Save();foreach(Bitmap b in wheelCovers.Values)if(b!=null)b.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(storeView!=null){try{storeView.Dispose();}catch{}storeView=null;}storeCore=null;if(panorama!=null){panorama.Dispose();panorama=null;}ClearPocketRasters();ClearLibraryTiles();foreach(Artwork a in artCache.Values)a.Dispose();};
   }
   void SelectDisplay(){
    Screen[] screens=Screen.AllScreens;Screen screen=screens.FirstOrDefault(s=>s.DeviceName==settings.Display);
@@ -1447,7 +1579,7 @@ namespace AeroGuide {
   void Panel(Graphics g,float x,float y,float w,float h){Rect(g,Color.FromArgb(SceneImage==null?255:207,Mix(panel,cyan,0.035f)),x,y,w,h,10);Outline(g,Mix(border,cyan,0.22f),x,y,w,h,10);}
   void DrawLabel(Graphics g,string t,float x,float y,float w){TextAt(g,t,x,y,w,20,11,muted,true);}
   void Bar(Graphics g,float x,float y,float w,int done,int total,Color color){Rect(g,ColorTranslator.FromHtml("#20313E"),x,y,w,6,3);if(total>0&&done>0)Rect(g,color,x,y,w*Math.Min(1,done/(float)total),6,3);}
-  void SetTab(string s){if(wheelDragging){wheelDragging=false;Capture=false;wheelTarget=Math.Round(wheelPosition);}tab=s;GuideLayout();if(WheelShown){ResetWheelIdle();EnsureWheelImages();}Invalidate();}
+  void SetTab(string s){if(wheelDragging){wheelDragging=false;Capture=false;wheelTarget=Math.Round(wheelPosition);}tab=s;if(s=="Library")storeMode=false;GuideLayout();StoreLayout();if(WheelShown){ResetWheelIdle();EnsureWheelImages();}Invalidate();}
   protected override void OnPaint(PaintEventArgs e){
    base.OnPaint(e);Graphics g=e.Graphics;g.Clear(bg);scale=Math.Min(ClientSize.Width/1280f,ClientSize.Height/360f);if(scale<=0)return;ox=(ClientSize.Width-1280*scale)/2;oy=(ClientSize.Height-360*scale)/2;g.TranslateTransform(ox,oy);g.ScaleTransform(scale,scale);g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
    // At idle the shimmer invalidates only the case panel; avoid repainting the rest
@@ -1582,9 +1714,75 @@ namespace AeroGuide {
    DrawButton(g,"YouTube game guides",422,268,250,32,()=>{SetTab("Overview");GuideNavigate(GuideSearchUrl(GameGuideQuery()));},true);
    ArtworkPocket(g,SceneImage,682,264,568,38,0.12f);
   }
+  class LibraryTileArt {
+   public Bitmap Raster;public bool Hero;public Artwork Source;public DateTime RetryAt,LastUse;
+  }
+  readonly Dictionary<string,LibraryTileArt> libraryTiles=new Dictionary<string,LibraryTileArt>(StringComparer.Ordinal);
+  readonly HashSet<string> libraryTileLoading=new HashSet<string>(StringComparer.Ordinal);
+  int libraryArtGeneration=0;
+  void ClearLibraryTiles(){
+   libraryArtGeneration++;foreach(LibraryTileArt a in libraryTiles.Values)if(a.Raster!=null)a.Raster.Dispose();libraryTiles.Clear();
+  }
+  void SaveLibraryTile(string id,Bitmap raster,bool hero,Artwork source){
+   LibraryTileArt prior;
+   if(libraryTiles.TryGetValue(id,out prior)){
+    if((prior.Hero&&!hero)||(raster==null&&prior.Raster!=null)){if(raster!=null)raster.Dispose();prior.RetryAt=DateTime.UtcNow.AddMinutes(5);return;}
+    if(prior.Raster!=null)prior.Raster.Dispose();
+   }else if(libraryTiles.Count>=90){
+    string old=libraryTiles.OrderBy(k=>k.Value.LastUse).First().Key;
+    if(libraryTiles[old].Raster!=null)libraryTiles[old].Raster.Dispose();libraryTiles.Remove(old);
+   }
+   libraryTiles[id]=new LibraryTileArt(){Raster=raster,Hero=hero,Source=source,RetryAt=DateTime.UtcNow.AddMinutes(raster==null?2:5),LastUse=DateTime.UtcNow};
+  }
+  Bitmap GetLibraryTile(Game game){
+   if(!SteamId(game.Id))return null;
+   string id=game.Id;LibraryTileArt entry;libraryTiles.TryGetValue(id,out entry);
+   Artwork art;
+   if(artCache.TryGetValue(id,out art)&&art!=null&&(art.Hero!=null||art.Cover!=null)
+    &&(entry==null||entry.Raster==null||entry.Source!=art&&(art.Hero!=null||!entry.Hero))){
+    // If the main screen has this art, reuse the very same hero/cover instead of a duplicate download.
+    Bitmap raster=null;try{raster=ArtworkScene.RenderLibraryTile(art.Hero,art.Cover,bg);}catch{}
+    if(raster!=null)SaveLibraryTile(id,raster,art.Hero!=null,art);
+    libraryTiles.TryGetValue(id,out entry);
+   }
+   if(entry!=null)entry.LastUse=DateTime.UtcNow;
+   // Lazily fill only the visible page, with three concurrent background jobs.
+   // A cover-only or missing-art result retries for a hero later.
+   if(!closing&&libraryTileLoading.Count<3&&!libraryTileLoading.Contains(id)&&!artLoading.Contains(id)
+     &&(entry==null||(!entry.Hero&&DateTime.UtcNow>=entry.RetryAt))){
+    libraryTileLoading.Add(id);string root=scan.Root;Color background=bg;int generation=libraryArtGeneration;
+    ThreadPool.QueueUserWorkItem(_=>{
+     Bitmap raster=null;bool hero=false;try{raster=SteamArtwork.LoadLibraryTile(root,id,background,out hero);}catch{}if(raster==null)hero=false;
+     if(closing){if(raster!=null)raster.Dispose();return;}
+     try{BeginInvoke((Action)(()=>{
+      libraryTileLoading.Remove(id);
+      if(closing||generation!=libraryArtGeneration){if(raster!=null)raster.Dispose();if(!closing&&tab=="Library"&&!storeMode)Invalidate();return;}
+      LibraryTileArt existing;if(libraryTiles.TryGetValue(id,out existing)&&existing.Source!=null&&existing.Hero){if(raster!=null)raster.Dispose();}
+      else SaveLibraryTile(id,raster,hero,null);
+      if(tab=="Library"&&!storeMode)Invalidate();
+     }));}catch{if(raster!=null)raster.Dispose();}
+    });
+   }
+   return entry==null?null:entry.Raster;
+  }
+  void PaintLibraryTile(Graphics g,Game game,float x,float y,bool selected){
+   Rect(g,selected?Mix(panel,cyan,0.17f):ColorTranslator.FromHtml("#1A2936"),x,y,237,52,6);
+   Bitmap tile=GetLibraryTile(game);
+   if(tile!=null){
+    GraphicsState saved=g.Save();
+    try{using(GraphicsPath clip=Round(x,y,237,52,6)){g.SetClip(clip,CombineMode.Intersect);g.DrawImage(tile,new RectangleF(x,y,237,52));
+    }}finally{g.Restore(saved);}
+   }
+   Outline(g,selected?cyan:border,x,y,237,52,6);
+   // Unchanged text placement, size, selection border and hit target.
+   TextAt(g,game.Name,x+9,y+3,220,25,14,white,true);
+   TextAt(g,game.Id==running?"RUNNING":game.Folder!=""?"Installed · "+game.Id:"Saved profile",x+9,y+28,220,19,11,game.Id==running?green:muted);
+   HitBox(new RectangleF(x,y,237,52),()=>{Choose(game.Id,true);SetTab("Overview");});
+  }
   void PaintLibrary(Graphics g){
-   Panel(g,16,64,1248,250);
+   Panel(g,16,64,1248,250);if(storeMode){PaintStore(g);return;}
    DrawLabel(g,"STEAM LIBRARY",30,76,220);TextAt(g,"Installed games and saved profiles",30,97,400,21,13,muted);
+   DrawButton(g,"Steam Store",510,77,190,34,ToggleLibraryStore,true);
    DrawButton(g,settings.AutoFollow?"Auto-follow: ON":"Auto-follow: OFF",710,77,150,34,()=>{settings.AutoFollow=!settings.AutoFollow;if(settings.AutoFollow&&running!="")Choose(running,false);Save();},settings.AutoFollow);
    DrawButton(g,"Search",868,77,104,34,()=>{string s=Prompt("Search library","Game name or App ID",search,false);if(s!=null){search=s;libPage=0;}});
    DrawButton(g,"Add game",980,77,126,34,AddGame,true);DrawButton(g,"Rescan",1114,77,135,34,StartScan);
@@ -1595,9 +1793,7 @@ namespace AeroGuide {
    if(list.Count==0)TextAt(g,"No games found. Start Steam, rescan, or add a game using its Steam App ID.",30,145,1200,90,17,white,false,true,true);
    for(int i=0;i<10&&libPage*10+i<list.Count;i++){
     Game gm=list[libPage*10+i];float x=30+(i%5)*245,y=146+(i/5)*60;bool selected=gm.Id==settings.Selected;
-    Rect(g,selected?Mix(panel,cyan,0.17f):ColorTranslator.FromHtml("#1A2936"),x,y,237,52,6);Outline(g,selected?cyan:border,x,y,237,52,6);
-    TextAt(g,gm.Name,x+9,y+3,220,25,14,white,true);TextAt(g,gm.Id==running?"RUNNING":gm.Folder!=""?"Installed · "+gm.Id:"Saved profile",x+9,y+28,220,19,11,gm.Id==running?green:muted);
-    HitBox(new RectangleF(x,y,237,52),()=>{Choose(gm.Id,true);SetTab("Overview");});
+    PaintLibraryTile(g,gm,x,y,selected);
    }
    int shown=Math.Min(10,Math.Max(0,list.Count-libPage*10));
    if(shown>0)for(int row=0;row<2;row++){
@@ -1636,7 +1832,7 @@ namespace AeroGuide {
    TextAt(g,"Follow the running Steam game",30,185,360,32,14,white);DrawButton(g,settings.AutoFollow?"ON":"OFF",434,185,170,32,()=>{settings.AutoFollow=!settings.AutoFollow;if(settings.AutoFollow&&running!="")Choose(running,false);Save();},settings.AutoFollow);
    TextAt(g,"Hide secret achievement spoilers",30,225,360,32,14,white);DrawButton(g,settings.SpoilerSafe?"ON":"OFF",434,225,170,32,()=>{settings.SpoilerSafe=!settings.SpoilerSafe;Save();},settings.SpoilerSafe);
    DrawButton(g,"Open data folder",30,273,220,28,()=>{Directory.CreateDirectory(Store.Root);Open(Store.Root);});
-   DrawButton(g,"Retry missing artwork",260,273,344,28,()=>{SteamArtwork.RetryMetadata();wheelRetry.Clear();artRetry.Clear();iconRetry.Clear();status="Retrying missing Steam artwork…";EnsureArtwork();SetTab("Overview");},true);
+   DrawButton(g,"Retry missing artwork",260,273,344,28,()=>{SteamArtwork.RetryMetadata();wheelRetry.Clear();artRetry.Clear();iconRetry.Clear();ClearLibraryTiles();status="Retrying missing Steam artwork…";EnsureArtwork();SetTab("Overview");},true);
    DrawLabel(g,"DATA SOURCES",646,76,300);TextAt(g,"Steam account",646,103,350,25,17,white,true);TextAt(g,"Auto-refresh for selected Steam games. Key stays on this PC.",646,130,590,26,13,muted);
    DrawButton(g,"Set account",646,159,200,32,AccountSetup,true);DrawButton(g,"Forget key",854,159,170,32,ForgetKey);DrawButton(g,"Get API key",1032,159,218,32,()=>Open("https://steamcommunity.com/dev/apikey"));
    TextAt(g,"YouTube guide lookup",646,204,320,25,17,white,true);TextAt(g,"Search for guides when a running Steam game changes.",646,229,590,20,13,muted);
