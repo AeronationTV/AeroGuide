@@ -2,7 +2,7 @@ name: Build and publish AeroGuide
 on:
   push:
     branches: [main]
-    paths: ['version.txt', '.github/workflows/release.yml']
+    paths: ['version.txt', '.github/workflows/release.yml', 'src/Build-Installer.ps1', 'installer/**']
   workflow_dispatch:
 permissions:
   contents: read

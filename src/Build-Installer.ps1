@@ -32,6 +32,13 @@ $tests = Join-Path $build 'UpdaterTests.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Application MSI identity/hash verification tests failed' }
 # MSI integrity in the package's authored Property and CustomAction tables.
 $installer = New-Object -ComObject WindowsInstaller.Installer
+Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+public static class InstallerState {
+ [DllImport("msi.dll", CharSet=CharSet.Unicode, EntryPoint="MsiQueryProductStateW")]
+ public static extern int Query(string productCode);
+}
+'@
 function Get-MsiProperty([string]$file,[string]$name) {
  $db = $installer.OpenDatabase($file,0)
  $query = 'SELECT `Value` FROM `Property` WHERE `Property` = ''{0}''' -f $name
@@ -39,7 +46,7 @@ function Get-MsiProperty([string]$file,[string]$name) {
  try { $view.Execute(); $record = $view.Fetch(); if ($null -ne $record) { return $record.StringData(1) } } finally { $view.Close() }
 }
 $currentCode = Get-MsiProperty $msi 'ProductCode'
-if (!$currentCode) { throw 'MSI product code missing' }
+if (!$currentCode) { throw 'MSI product code missing' }; Write-Host "Current product: $currentCode"
 if ($TestInstall) {
  # Simulate an older MSI with the same UpgradeCode; all installed payload hashes must
  # match after a real upgrade. The test runner is disposable, not the user's PC.
@@ -50,6 +57,7 @@ if ($TestInstall) {
  else { $oldVer = "$($cur.Major-1).99.99" }
  Build-Msi $oldVer $oldMsi
  $oldCode = Get-MsiProperty $oldMsi 'ProductCode'
+ if (!$oldCode -or $oldCode -eq $currentCode) { throw "Invalid distinct MSI product code" }; Write-Host "Test predecessor product: $oldCode"
  $target = Join-Path $env:LOCALAPPDATA 'Programs\AeroGuide'
  $testData = Join-Path $env:LOCALAPPDATA 'AeroGuide'
  $dataExists = Test-Path $testData
@@ -64,12 +72,14 @@ if ($TestInstall) {
  }
  try {
    Invoke-Msi '/i' $oldMsi (Join-Path $build 'msi-old-install.log')
+   Write-Host "Old install state $([InstallerState]::Query($oldCode)); target $target"
    if (!(Test-Path (Join-Path $target 'AeroGuide.exe'))) { throw 'Old per-user installation missing' }
    Invoke-Msi '/i' $msi (Join-Path $build 'msi-upgrade.log')
+   Write-Host "New install state $([InstallerState]::Query($currentCode)); predecessor $([InstallerState]::Query($oldCode))"
    foreach ($name in @('AeroGuide.exe','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','WebView2Loader.dll')) {
      if ((Get-FileHash -LiteralPath (Join-Path $target $name)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $out $name)).Hash) { throw "Installed file mismatch: $name" }
    }
-   if ($installer.ProductState($currentCode) -ne 5 -or $installer.ProductState($oldCode) -eq 5) { throw 'Major upgrade registration failed' }
+   if ([InstallerState]::Query($currentCode) -ne 5 -or [InstallerState]::Query($oldCode) -eq 5) { throw 'Major upgrade registration failed' }
    $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'AeroGuide.lnk'
    if (!(Test-Path $shortcut)) { throw 'Start menu shortcut missing' }
    if (!(Test-Path $marker)) { throw 'User data changed during update' }
@@ -78,8 +88,8 @@ if ($TestInstall) {
    Write-Host 'PASS: real per-user MSI installation, major upgrade, shortcut, payload verification, uninstall, and preserved app data.'
  } finally {
    # Clean only products and the fixture-owned data created on the CI runner.
-   if ($installer.ProductState($currentCode) -eq 5) { Invoke-Msi '/x' $currentCode (Join-Path $build 'msi-clean-new.log') }
-   if ($installer.ProductState($oldCode) -eq 5) { Invoke-Msi '/x' $oldCode (Join-Path $build 'msi-clean-old.log') }
+   if ([InstallerState]::Query($currentCode) -eq 5) { Invoke-Msi '/x' $currentCode (Join-Path $build 'msi-clean-new.log') }
+   if ([InstallerState]::Query($oldCode) -eq 5) { Invoke-Msi '/x' $oldCode (Join-Path $build 'msi-clean-old.log') }
    if (Test-Path $marker) { Remove-Item -LiteralPath $marker }
    if ((Test-Path $testData) -and !(Get-ChildItem -LiteralPath $testData -Force)) { Remove-Item -LiteralPath $testData }
  }
