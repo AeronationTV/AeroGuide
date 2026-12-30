@@ -1,10 +1,28 @@
-# AeroGuide v5.4.7 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.5.0 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
 **[Download the latest Windows package](https://github.com/AeronationTV/AeroGuide/releases/latest)** · [View release history](https://github.com/AeronationTV/AeroGuide/releases)
 
 AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed for the 2560 × 720 EDGE display.
+
+## Themes and controller navigation (v5.5.0)
+
+Open **Themes** to select one of eight fade presets, pick a custom color, or adjust RGB directly. The live preview shows the game's artwork fading into the selected tone. Very bright choices are safely darkened to retain readable text. The exact chosen RGB and controller preference are saved in the existing settings. Game-specific accents still follow the active game's artwork.
+
+Connect an Xbox or other Windows XInput-compatible controller and activate the AeroGuide window on the EDGE. Controller navigation is enabled by default and can be disabled in Settings. The controller does not navigate AeroGuide while a game or another app has foreground focus, while iCUE widgets are active, or while a modal dialog is open. A neutral controller is required after focus changes.
+
+| Control | App | Embedded browser mode |
+|---|---|---|
+| D-pad / left stick | Move the visible selection outline | Move among visible web controls |
+| A | Activate selection (first press reveals focus) | Activate web control |
+| B | Back / Return to Library | Exit browser mode |
+| LB / RB | Previous / next tab | Previous / next tab |
+| LT / RT | Rotate the game cases | Scroll page |
+| Y | Enter or exit YouTube / Steam Store browser mode | Return to app controls |
+| X | Browser back | Browser back |
+
+Browser controls depend on the website's accessible DOM and may not cover custom players, embedded frames or every link. Touch/mouse and keyboard remain available, especially for text entry, native dialogs and controller types that do not expose XInput. No global controller-to-keyboard/mouse injection is used.
 
 ## v5.4.7 — stable game covers
 

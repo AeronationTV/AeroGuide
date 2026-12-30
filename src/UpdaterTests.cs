@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.4.7"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.0"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -51,6 +51,55 @@ namespace AeroGuide {
      Expect(passes,"navigation and footer retain readable contrast");
     }
    }
+  }
+  static void CheckThemes(){
+   var legacy=Store.Json().Deserialize<Settings>("{\"Topmost\":true}");
+   Expect(legacy.ThemeColor==ThemePalette.DefaultHex&&legacy.ControllerEnabled,"older profiles preserve Midnight and enable foreground-only controller navigation by default");
+   Expect(ThemePalette.Normalize("#a1b2c3")=="#A1B2C3"&&ThemePalette.Normalize("red")==ThemePalette.DefaultHex&&ThemePalette.Normalize(null)==ThemePalette.DefaultHex,"theme color validates and normalizes persisted RGB");
+   legacy.ThemeColor="#E62A89";legacy.ControllerEnabled=false;
+   var saved=Store.Json().Deserialize<Settings>(Store.Json().Serialize(legacy));
+   Expect(saved.ThemeColor=="#E62A89"&&!saved.ControllerEnabled,"theme and controller preferences round-trip through existing settings");
+   Expect(ThemePalette.Hex(ThemePalette.Fade(ThemePalette.DefaultHex))==ThemePalette.DefaultHex,"default fade preserves existing appearance");
+   Color muted=ColorTranslator.FromHtml("#9BAFBE"),white=ColorTranslator.FromHtml("#F1F7FA");
+   bool readable=true;
+   foreach(string hex in ThemePalette.Colors.Concat(new[]{"#FFFFFF","#FFFF00","#00FF00","#FF00FF","#FF0000","#00FFFF","#000000"})){
+    Color tone=ThemePalette.Fade(hex);if(Contrast(muted,tone)<4.5||Contrast(white,tone)<4.5)readable=false;
+   }
+   Expect(readable,"all presets and bright custom theme fade tones keep at least 4.5:1 text contrast");
+   Color chosen=ThemePalette.Choice("#FE1070"),adjusted=ThemePalette.Adjust(chosen,0,16);
+   Expect(adjusted.R==255&&adjusted.G==16&&adjusted.B==112&&ThemePalette.Adjust(chosen,1,-32).G==0,"controller-accessible RGB adjustments clamp channels and preserve other colors");
+   Color fade=ThemePalette.Fade("#491B26"),accent=Color.Cyan;
+   using(Bitmap art=new Bitmap(256,72)){
+    using(Graphics g=Graphics.FromImage(art))g.Clear(Color.White);
+    using(Bitmap scene=ArtworkScene.Render(art,null,fade,accent,true)){
+     Color left=scene.GetPixel(20,300),right=scene.GetPixel(2550,300);
+     int distance=Math.Abs(right.R-fade.R)+Math.Abs(right.G-fade.G)+Math.Abs(right.B-fade.B);
+     Expect(distance<24&&left.G>right.G+12,"custom background transitions from visible game art into the chosen fade tone");
+    }
+   }
+  }
+  static void CheckController(){
+   Expect(System.Runtime.InteropServices.Marshal.SizeOf(typeof(PadNavigation.Gamepad))==12&&System.Runtime.InteropServices.Marshal.SizeOf(typeof(PadNavigation.State))==16,"native XInput GAMEPAD and STATE ABI sizes");
+   var pad=new PadNavigation.Gamepad();
+   Expect(PadNavigation.Command(pad)==PadCommand.None,"neutral controller produces no action");
+   pad.LeftX=15000;Expect(PadNavigation.Command(pad)==PadCommand.None,"thumbstick deadzone prevents drift");
+   pad.LeftX=28000;pad.LeftY=5000;Expect(PadNavigation.Command(pad)==PadCommand.Right,"dominant thumbstick axis moves focus");
+   pad.Buttons=0x0001;Expect(PadNavigation.Command(pad)==PadCommand.Up,"D-pad takes precedence over analog direction");
+   var buttons=new Dictionary<ushort,PadCommand>{{0x0001,PadCommand.Up},{0x0002,PadCommand.Down},{0x0004,PadCommand.Left},{0x0008,PadCommand.Right},{0x1000,PadCommand.Select},{0x2000,PadCommand.Back},{0x4000,PadCommand.WebBack},{0x8000,PadCommand.Browser},{0x0100,PadCommand.PreviousTab},{0x0200,PadCommand.NextTab}};
+   Expect(buttons.All(pair=>PadNavigation.Command(new PadNavigation.Gamepad(){Buttons=pair.Key})==pair.Value),"all supported XInput face, bumper and D-pad buttons map correctly");
+   Expect(PadNavigation.Command(new PadNavigation.Gamepad(){LeftTrigger=149})==PadCommand.None&&PadNavigation.Command(new PadNavigation.Gamepad(){LeftTrigger=150})==PadCommand.PreviousCase&&PadNavigation.Command(new PadNavigation.Gamepad(){RightTrigger=255})==PadCommand.NextCase,"triggers use threshold and map to case rotation or browser scrolling");
+   var repeat=new PadRepeater();
+   Expect(repeat.Update(PadCommand.Select,0)==PadCommand.None&&repeat.Update(PadCommand.Select,900)==PadCommand.None,"held button cannot activate upon regaining focus");
+   repeat.Update(PadCommand.None,1000);
+   Expect(repeat.Update(PadCommand.Select,1010)==PadCommand.Select&&repeat.Update(PadCommand.Select,2000)==PadCommand.None,"A activates only once per press");
+   repeat.Update(PadCommand.None,2010);
+   Expect(repeat.Update(PadCommand.Right,2020)==PadCommand.Right&&repeat.Update(PadCommand.Right,2300)==PadCommand.None&&repeat.Update(PadCommand.Right,2390)==PadCommand.Right&&repeat.Update(PadCommand.Right,2400)==PadCommand.None&&repeat.Update(PadCommand.Right,2520)==PadCommand.Right,"direction repeats with initial delay and controlled interval");
+   repeat.Reset();
+   Expect(repeat.Update(PadCommand.Right,3000)==PadCommand.None,"controller reset re-arms only after neutral input");
+   var origin=new RectangleF(10,10,60,30);var right=new RectangleF(100,10,60,30);var down=new RectangleF(10,90,60,30);var diagonal=new RectangleF(80,80,60,30);
+   var targets=new[]{origin,right,down,diagonal};
+   Expect(PadNavigation.Direction(targets,origin,PadCommand.Right)==right&&PadNavigation.Direction(targets,origin,PadCommand.Down)==down&&PadNavigation.Direction(targets,origin,PadCommand.Left)==null,"spatial focus selects adjacent row or column with no unexpected wrap");
+   Expect(PadNavigation.OwnsInput(true,true,false,false)&&!PadNavigation.OwnsInput(true,false,false,false)&&!PadNavigation.OwnsInput(true,true,true,false)&&!PadNavigation.OwnsInput(true,true,false,true)&&!PadNavigation.OwnsInput(false,true,false,false),"input is blocked outside active app, during modal dialogs, during handoff and when disabled");
   }
   static void CheckWheelStability(){
    using(var cache=new WheelArtworkCache(4)){
@@ -261,24 +310,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.4.8/AeroGuide_v5.4.8_Windows_x64.msi";
-   Version current=new Version("5.4.7");
-   var release=ReleaseUpdater.Parse(Fixture("v5.4.8",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.4.8"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.4.7",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.1/AeroGuide_v5.5.1_Windows_x64.msi";
+   Version current=new Version("5.5.0");
+   var release=ReleaseUpdater.Parse(Fixture("v5.5.1",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.5.1"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.5.0",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.4.8",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.4.8",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.4.8","",url),"missing digest rejected");
-   Reject(Fixture("v5.4.8",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.4.8",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.4.8",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.4.8",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.4.8",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.4.8",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.4.8",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.5.1",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.5.1",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.5.1","",url),"missing digest rejected");
+   Reject(Fixture("v5.5.1",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.5.1",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.5.1",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.5.1",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.5.1",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.5.1",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.5.1",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.4.8",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.5.1",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");
@@ -286,6 +335,8 @@ namespace AeroGuide {
    CheckArtwork();
    CheckLibrary();
    CheckWheelStability();
+   CheckThemes();
+   CheckController();
    CheckOwnedCatalog();
    CheckCompactPanels();
    CheckStoreViewport();
