@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.2"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.3"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -179,6 +179,61 @@ namespace AeroGuide {
    var targets=new[]{origin,right,down,diagonal};
    Expect(PadNavigation.Direction(targets,origin,PadCommand.Right)==right&&PadNavigation.Direction(targets,origin,PadCommand.Down)==down&&PadNavigation.Direction(targets,origin,PadCommand.Left)==null,"spatial focus selects adjacent row or column with no unexpected wrap");
    Expect(PadNavigation.OwnsInput(true,true,false,false)&&!PadNavigation.OwnsInput(true,false,false,false)&&!PadNavigation.OwnsInput(true,true,true,false)&&!PadNavigation.OwnsInput(true,true,false,true)&&!PadNavigation.OwnsInput(false,true,false,false),"input is blocked outside active app, during modal dialogs, during handoff and when disabled");
+  }
+  static bool NearPoint(PointF a,PointF b){return Math.Abs(a.X-b.X)<0.01&&Math.Abs(a.Y-b.Y)<0.01;}
+  static void CheckPhysicalCases(){
+   var motion=new CaseOpenMotion();
+   Expect(motion.Amount==0&&motion.Id=="","case animation starts with all cases closed");
+   motion.Advance("first",0.025);
+   Expect(motion.For("first")>0&&motion.For("first")<1&&motion.For("other")==0,"only highlighted case opens incrementally");
+   for(int i=0;i<24;i++)motion.Advance("first",0.025);
+   Expect(motion.For("first")==1&&motion.For("other")==0,"settled case reaches full partial-open state");
+   motion.Advance("second",0.025);
+   Expect(motion.For("first")>0&&motion.For("first")<1&&motion.For("second")==0,"outgoing case retracts before the next lid opens");
+   bool exclusive=true;
+   for(int i=0;i<40;i++){motion.Advance("second",0.025);if(motion.For("first")>0&&motion.For("second")>0)exclusive=false;}
+   Expect(exclusive&&motion.For("first")==0&&motion.For("second")==1,"exactly one open case across focus transitions");
+   for(int i=0;i<20;i++)motion.Advance(null,0.025);
+   Expect(motion.Amount==0&&motion.Id=="","dragging or hidden wheel returns case to fully closed");
+   foreach(bool library in new[]{false,true}){
+    var closed=new PhysicalCasePose(0,library,0);var early=new PhysicalCasePose(0,library,0.2f);var open=new PhysicalCasePose(0,library,1);
+    var label=library?"Library":"Overview";
+    PointF[] closedTray=closed.Tray(),openTray=open.Tray();
+    Expect(NearPoint(closed.Lid(0,0),closedTray[0])&&NearPoint(closed.Lid(1,0),closedTray[1])&&NearPoint(closed.Lid(1,1),closedTray[2]),label+" closed lid matches original physical 3D case");
+    Expect(NearPoint(open.Lid(0,0),openTray[0])&&NearPoint(open.Lid(0,1),openTray[3])&&open.Lid(1,0).X<openTray[1].X-12,label+" opening cover pivots about its left hinge and reveals tray");
+    Expect(early.LidAngle>0&&early.DiscX==0&&open.DiscX>open.Width*0.30f&&open.LidAngle<0.65,label+" disc only slides after the lid has started opening");
+    RectangleF tray=PhysicalCasePose.Bounds(openTray),disc=PhysicalCasePose.Bounds(open.Disc(open.DiscRadius,open.DiscX,open.DiscZ));
+    RectangleF lid=PhysicalCasePose.Bounds(new[]{open.Lid(0,0),open.Lid(1,0),open.Lid(1,1),open.Lid(0,1)});
+    RectangleF total=RectangleF.Union(tray,RectangleF.Union(lid,disc));
+    RectangleF shelf=library?LibraryCaseLayout.Touch:new RectangleF(915,97,302,122);
+    Expect(disc.Right>tray.Right+open.Width*0.15f&&disc.Left<tray.Right&&disc.Right-tray.Right<open.Width*0.3f,label+" disc protrudes partially, not completely, from the case");
+    Expect(shelf.Contains(total),label+" articulated highlighted case fits inside its existing shelf and avoids the review panel");
+    // Actual Windows drawing test with a synthetic cover. Draw the tray, the
+    // partly ejected foil and printed label, then a lid which occludes the disc.
+    RectangleF stage=library?LibraryCaseLayout.Stage:new RectangleF(882,96,368,137);
+    using(Bitmap artwork=new Bitmap(60,90))using(Bitmap frame=new Bitmap((int)(stage.Width*2),(int)(stage.Height*2))){
+     using(Graphics g=Graphics.FromImage(artwork))g.Clear(Color.FromArgb(230,42,25));
+     Color bg=Color.FromArgb(10,17,26);
+     using(Graphics g=Graphics.FromImage(frame)){
+      g.Clear(bg);g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+      g.ScaleTransform(2,2);g.TranslateTransform(-stage.X,-stage.Y);
+      PhysicalCaseArt.DrawTray(g,open,bg,Color.Cyan);
+      PhysicalCaseArt.DrawDisc(g,open,artwork,Color.Cyan,1);
+      PhysicalCaseArt.DrawLidEdges(g,open,bg,Color.Cyan);
+      using(SolidBrush cover=new SolidBrush(Color.FromArgb(28,61,105)))g.FillPolygon(cover,new[]{open.Lid(0,0),open.Lid(1,0),open.Lid(1,1),open.Lid(0,1)});
+     }
+     PointF sample=open.Project(open.DiscX+open.DiscRadius*0.43f,0,open.DiscZ);
+     PointF hub=open.Project(open.DiscX,0,open.DiscZ);
+     Color print=frame.GetPixel((int)((sample.X-stage.X)*2),(int)((sample.Y-stage.Y)*2));
+     Color bore=frame.GetPixel((int)((hub.X-stage.X)*2),(int)((hub.Y-stage.Y)*2));
+     int protruding=0;
+     for(int x=(int)Math.Ceiling((tray.Right-stage.X)*2)+2;x<(int)((disc.Right-stage.X)*2);x++)
+      for(int y=(int)((disc.Top-stage.Y)*2);y<(int)((disc.Bottom-stage.Y)*2);y++)
+       if(frame.GetPixel(x,y).ToArgb()!=bg.ToArgb())protruding++;
+     Expect(print.R>print.G+50&&print.R>print.B+50&&bore.R<print.R-35,label+" real optical disc renders game artwork with distinct hub bore");
+     Expect(protruding>300,label+" real Windows frame shows disk outside the case bounds");
+    }
+   }
   }
   static void CheckWheelStability(){
    using(var cache=new WheelArtworkCache(4)){
@@ -389,24 +444,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.3/AeroGuide_v5.5.3_Windows_x64.msi";
-   Version current=new Version("5.5.2");
-   var release=ReleaseUpdater.Parse(Fixture("v5.5.3",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.5.3"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.5.2",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.4/AeroGuide_v5.5.4_Windows_x64.msi";
+   Version current=new Version("5.5.3");
+   var release=ReleaseUpdater.Parse(Fixture("v5.5.4",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.5.4"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.5.3",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.5.3",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.5.3",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.5.3","",url),"missing digest rejected");
-   Reject(Fixture("v5.5.3",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.5.3",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.5.3",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.5.3",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.5.3",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.5.3",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.5.3",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.5.4",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.5.4",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.5.4","",url),"missing digest rejected");
+   Reject(Fixture("v5.5.4",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.5.4",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.5.4",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.5.4",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.5.4",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.5.4",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.5.4",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.5.3",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.5.4",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");
@@ -414,6 +469,7 @@ namespace AeroGuide {
    CheckArtwork();
    CheckLibrary();
    CheckWheelStability();
+   CheckPhysicalCases();
    CheckThemes();
    CheckVividAndCelebration();
    CheckStartupLogo();

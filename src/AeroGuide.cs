@@ -40,7 +40,7 @@ namespace AeroGuide {
  }
  // Trusted update channel: no API key, cookies, arbitrary mirrors or user-supplied URLs.
  static class ReleaseUpdater {
-  public const string Current="5.5.2";
+  public const string Current="5.5.3";
   public const string Repository="AeronationTV/AeroGuide";
   public const string ReleasesPage="https://github.com/"+Repository+"/releases";
   const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
@@ -969,6 +969,138 @@ namespace AeroGuide {
   internal static readonly RectangleF Repaint=new RectangleF(28,140,1224,181);
   internal const float CenterX=400f,CenterY=226f,CaseScale=1.32f,Spacing=108f;
  }
+ // A single articulated case at a time. Closing is faster than opening, and
+ // the pending next selection cannot open until the previous disc retracts.
+ sealed class CaseOpenMotion {
+  internal string Id{get;private set;}
+  internal float Amount{get;private set;}
+  internal CaseOpenMotion(){Reset();}
+  internal void Reset(){Id="";Amount=0;}
+  internal float For(string id){return Id==id?Amount:0f;}
+  internal bool Advance(string requested,double seconds){
+   requested=requested??"";float before=Amount;string prior=Id;
+   float step=(float)Math.Max(0,Math.Min(0.09,seconds));
+   if(Id!=requested&&Amount>0){
+    Amount=Math.Max(0,Amount-step/0.24f);
+    if(Amount==0)Id="";
+   }else if(requested!=""){
+    Id=requested;Amount=Math.Min(1,Amount+step/0.44f);
+   }else Reset();
+   return prior!=Id||Math.Abs(before-Amount)>0.00001f;
+  }
+ }
+ // The lid pivots about the left spine in 3D. The disc is projected in the
+ // parallel tray plane, so its round silhouette, center bore and printed
+ // label share the same perspective as the case rather than a flat sticker.
+ sealed class PhysicalCasePose {
+  internal readonly float Width,Height,Depth,Cx,Cy,Factor,Open,LidAngle,DiscX,DiscRadius,DiscZ;
+  internal readonly double Yaw,Pitch;
+  internal static float Smooth(float p){p=Math.Max(0,Math.Min(1,p));return p*p*(3-2*p);}
+  internal PhysicalCasePose(double distance,bool library,float amount){
+   float d=(float)distance,abs=Math.Abs(d),size=library?LibraryCaseLayout.CaseScale:1f;
+   Factor=Math.Max(0.58f,1-0.155f*abs);
+   Open=Smooth(amount/0.72f);
+   float frameScale=1-0.045f*Open;
+   Width=82*Factor*size*frameScale;Height=118*Factor*size*frameScale;Depth=12.5f*Factor*size*frameScale;
+   Cx=library?LibraryCaseLayout.CenterX+d*LibraryCaseLayout.Spacing:1066+d*61;
+   Cy=(library?LibraryCaseLayout.CenterY+abs*6*size:157.5f+abs*6)-1.4f*size*Open;
+   Yaw=-0.25-Math.Sign(d)*Math.Min(0.92,abs*0.66);
+   Pitch=-0.15-abs*0.018+0.055f*Open;
+   LidAngle=0.56f*Open;
+   DiscX=Width*0.33f*Smooth((amount-0.26f)/0.74f);
+   DiscRadius=Width*0.40f;DiscZ=Depth/2+0.7f*size;
+  }
+  internal PointF Project(float x,float y,float z){
+   double rx=x*Math.Cos(Yaw)+z*Math.Sin(Yaw),rz=-x*Math.Sin(Yaw)+z*Math.Cos(Yaw);
+   return new PointF(Cx+(float)rx,Cy+(float)(y*Math.Cos(Pitch)-rz*Math.Sin(Pitch)));
+  }
+  internal PointF Lid(float u,float v,float normal=0f){
+   float cos=(float)Math.Cos(LidAngle),sin=(float)Math.Sin(LidAngle),length=Width*u;
+   return Project(-Width/2+length*cos-normal*sin,Height*(v-0.5f),Depth/2+length*sin+normal*cos);
+  }
+  internal PointF[] Tray(float insetX=0f,float insetY=0f){
+   float l=-Width/2+insetX,r=Width/2-insetX,t=-Height/2+insetY,b=Height/2-insetY,z=Depth/2;
+   return new[]{Project(l,t,z),Project(r,t,z),Project(r,b,z),Project(l,b,z)};
+  }
+  internal PointF[] Disc(float radius,float x,float z){
+   var points=new PointF[64];
+   for(int i=0;i<points.Length;i++){
+    double angle=i*Math.PI*2/points.Length;
+    points[i]=Project(x+radius*(float)Math.Cos(angle),radius*(float)Math.Sin(angle),z);
+   }
+   return points;
+  }
+  internal static RectangleF Bounds(IEnumerable<PointF> points){
+   var a=points.ToArray();return RectangleF.FromLTRB(a.Min(p=>p.X),a.Min(p=>p.Y),a.Max(p=>p.X),a.Max(p=>p.Y));
+  }
+ }
+ static class PhysicalCaseArt {
+  static GraphicsPath Ring(PhysicalCasePose pose,float outer,float inner,float x,float z){
+   var path=new GraphicsPath(FillMode.Alternate);path.AddPolygon(pose.Disc(outer,x,z));
+   if(inner>0){path.AddPolygon(pose.Disc(inner,x,z));}return path;
+  }
+  internal static void DrawTray(Graphics g,PhysicalCasePose pose,Color bg,Color tint){
+   PointF[] outer=pose.Tray(),inner=pose.Tray(pose.Width*0.055f,pose.Height*0.045f);
+   using(SolidBrush body=new SolidBrush(ArtworkScene.Mix(bg,tint,0.21f)))g.FillPolygon(body,outer);
+   using(SolidBrush recess=new SolidBrush(ArtworkScene.Mix(bg,Color.Black,0.24f)))g.FillPolygon(recess,inner);
+   using(Pen bevel=new Pen(ArtworkScene.Mix(bg,tint,0.42f),1f)){g.DrawPolygon(bevel,outer);g.DrawPolygon(bevel,inner);}
+   // The molded disc well remains behind the sliding disc, with a hub and latch.
+   using(GraphicsPath well=Ring(pose,pose.DiscRadius*1.07f,0,0,pose.Depth/2)){
+    using(SolidBrush floor=new SolidBrush(ArtworkScene.Mix(bg,tint,0.11f)))g.FillPath(floor,well);
+    using(Pen groove=new Pen(ArtworkScene.Mix(bg,tint,0.38f),0.9f))g.DrawPath(groove,well);
+   }
+   using(GraphicsPath hub=Ring(pose,pose.DiscRadius*0.16f,pose.DiscRadius*0.085f,0,pose.Depth/2)){
+    using(SolidBrush plastic=new SolidBrush(ArtworkScene.Mix(bg,tint,0.36f)))g.FillPath(plastic,hub);
+   }
+   PointF latchA=pose.Project(pose.Width*0.425f,-pose.Height*0.065f,pose.Depth/2);
+   PointF latchB=pose.Project(pose.Width*0.425f,pose.Height*0.065f,pose.Depth/2);
+   using(Pen latch=new Pen(ArtworkScene.Mix(bg,tint,0.58f),2.2f)){latch.StartCap=LineCap.Round;latch.EndCap=LineCap.Round;g.DrawLine(latch,latchA,latchB);}
+  }
+  internal static RectangleF DrawDisc(Graphics g,PhysicalCasePose pose,Bitmap art,Color tint,int vivid){
+   float r=pose.DiscRadius,x=pose.DiscX,z=pose.DiscZ,hole=r*0.10f;
+   PointF[] outline=pose.Disc(r,x,z);RectangleF bounds=PhysicalCasePose.Bounds(outline);
+   // Offset soft shadow gives the disc separation from the tray and lid.
+   using(SolidBrush shadow=new SolidBrush(Color.FromArgb(105,0,0,0)))g.FillPolygon(shadow,outline.Select(p=>new PointF(p.X+1.8f,p.Y+2.4f)).ToArray());
+   using(GraphicsPath foil=Ring(pose,r,hole,x,z))
+   using(LinearGradientBrush sheen=new LinearGradientBrush(bounds,Color.FromArgb(124,153,177),Color.FromArgb(235,245,249),34f)){
+    sheen.InterpolationColors=new ColorBlend(){Positions=new[]{0f,0.18f,0.37f,0.58f,0.76f,1f},Colors=new[]{
+     Color.FromArgb(145,166,184),Color.FromArgb(245,239,190),Color.FromArgb(122,211,211),
+     Color.FromArgb(211,187,243),Color.FromArgb(244,247,248),Color.FromArgb(118,151,183)}};
+    g.FillPath(sheen,foil);
+   }
+   // Reuse the already-loaded cover as a printed label, leaving the metallic
+   // outer tracks and transparent center bore visible. No extra art network jobs.
+   float labelR=r*0.79f,hubR=r*0.19f;
+   using(GraphicsPath label=Ring(pose,labelR,hubR,x,z)){
+    if(art!=null){
+     RectangleF src=ArtworkScene.CoverSource(art.Width,art.Height,labelR*2,labelR*2);
+     PointF[] dest={pose.Project(x-labelR,-labelR,z),pose.Project(x+labelR,-labelR,z),pose.Project(x-labelR,labelR,z)};
+     GraphicsState saved=g.Save();try{
+      g.SetClip(label,CombineMode.Intersect);g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+      VividColor.Draw(g,art,dest,src,vivid);
+      using(SolidBrush glaze=new SolidBrush(Color.FromArgb(38,tint)))g.FillPath(glaze,label);
+     }finally{g.Restore(saved);}
+    }else using(SolidBrush fallback=new SolidBrush(ArtworkScene.Mix(tint,Color.FromArgb(28,43,60),0.3f)))g.FillPath(fallback,label);
+    using(Pen printEdge=new Pen(Color.FromArgb(150,35,49,65),0.6f))g.DrawPath(printEdge,label);
+   }
+   using(GraphicsPath center=Ring(pose,hubR,hole,x,z)){
+    using(SolidBrush hub=new SolidBrush(Color.FromArgb(223,234,239)))g.FillPath(hub,center);
+    using(Pen edge=new Pen(Color.FromArgb(135,86,111,126),0.75f))g.DrawPath(edge,center);
+   }
+   using(Pen outer=new Pen(Color.FromArgb(225,238,250,255),0.95f))g.DrawPolygon(outer,outline);
+   using(Pen track=new Pen(Color.FromArgb(95,243,252,255),0.65f))g.DrawPolygon(track,pose.Disc(r*0.92f,x,z));
+   return bounds;
+  }
+  internal static void DrawLidEdges(Graphics g,PhysicalCasePose pose,Color bg,Color tint){
+   float back=-Math.Max(1.1f,pose.Width*0.024f);
+   PointF tl=pose.Lid(0,0),tr=pose.Lid(1,0),br=pose.Lid(1,1);
+   PointF btl=pose.Lid(0,0,back),btr=pose.Lid(1,0,back),bbr=pose.Lid(1,1,back);
+   PointF[] top={btl,btr,tr,tl},edge={tr,btr,bbr,br};
+   using(SolidBrush upper=new SolidBrush(ArtworkScene.Mix(bg,tint,0.35f)))g.FillPolygon(upper,top);
+   using(SolidBrush side=new SolidBrush(ArtworkScene.Mix(bg,tint,0.22f)))g.FillPolygon(side,edge);
+   using(Pen rim=new Pen(ArtworkScene.Mix(bg,tint,0.62f),0.75f)){g.DrawPolygon(rim,top);g.DrawPolygon(rim,edge);}
+  }
+ }
  static class StoreViewport {
   internal const float ToolbarHeight=32f;
   internal const int FadeMilliseconds=160;
@@ -1551,6 +1683,7 @@ namespace AeroGuide {
   class WheelHit {public int Position;public RectangleF Bounds;public WheelHit(int p,RectangleF b){Position=p;Bounds=b;}}
   class WheelCase {public Game Game;public int Position;public double Distance;public WheelCase(Game g,int p,double d){Game=g;Position=p;Distance=d;}}
   readonly List<WheelHit> wheelHits=new List<WheelHit>();
+  readonly CaseOpenMotion caseOpenMotion=new CaseOpenMotion();long lastCaseMotionTick=0;
   double wheelPosition=0,wheelTarget=0,wheelDragStart=0,wheelVelocity=0;
   float wheelDownX=0,wheelLastX=0;bool wheelDragging=false,wheelMoved=false,wheelIdleVisible=false;
   DateTime wheelLastAction=DateTime.UtcNow,wheelLastMove=DateTime.UtcNow;
@@ -1580,7 +1713,7 @@ namespace AeroGuide {
    wheelDragging=false;Capture=false;wheelCollectionIsLibrary=library;wheelGames=list;
    int index=wheelGames.FindIndex(g=>g.Id==focus);
    if(index<0)index=wheelGames.FindIndex(g=>g.Id==settings.Selected);
-   wheelPosition=wheelTarget=Math.Max(0,index);wheelHits.Clear();wheelFrame.Dispose();ResetWheelIdle();InvalidateWheel();
+   wheelPosition=wheelTarget=Math.Max(0,index);caseOpenMotion.Reset();wheelHits.Clear();wheelFrame.Dispose();ResetWheelIdle();InvalidateWheel();
   }
   void FocusWheel(string id){
    // Auto-follow and dashboard selection should never interrupt somebody
@@ -1589,7 +1722,7 @@ namespace AeroGuide {
    if(wheelGames.Count==0||wheelDragging)return;
    int index=wheelGames.FindIndex(g=>g.Id==id);if(index<0)return;
    double nearest=index+Math.Round((wheelPosition-index)/wheelGames.Count)*wheelGames.Count;
-   if(Math.Abs(nearest-wheelPosition)>4.5)wheelPosition=nearest;
+   if(Math.Abs(nearest-wheelPosition)>4.5){caseOpenMotion.Reset();wheelPosition=nearest;}
    wheelTarget=nearest;ResetWheelIdle();InvalidateWheel();
   }
   void MoveWheel(int amount){
@@ -1624,7 +1757,8 @@ namespace AeroGuide {
   }
   bool WheelStable{get{return !wheelDragging&&Math.Abs(wheelTarget-wheelPosition)<0.018;}}
   void WheelAnimation(object sender,EventArgs e){
-   if(closing||!WheelShown)return;
+   long now=wheelClock.ElapsedMilliseconds;double elapsed=Math.Min(0.09,Math.Max(0,(now-lastCaseMotionTick)/1000.0));lastCaseMotionTick=now;
+   if(closing||!WheelShown){caseOpenMotion.Reset();return;}
    bool redraw=false;
    if(!wheelDragging){
     double diff=wheelTarget-wheelPosition;
@@ -1632,6 +1766,9 @@ namespace AeroGuide {
     else if(diff!=0){wheelPosition=wheelTarget;redraw=true;}
     if(wheelGames.Count>0&&WheelStable&&Math.Abs(wheelPosition)>wheelGames.Count*5){wheelPosition=wheelTarget=Wrapped((int)Math.Round(wheelPosition),wheelGames.Count);}
    }
+   Game focused=WheelFocus;
+   string opening=WheelStable&&focused!=null&&(DateTime.UtcNow-wheelLastAction).TotalMilliseconds>=90?focused.Id:null;
+   if(caseOpenMotion.Advance(opening,elapsed))redraw=true;
    bool show=WheelStable&&wheelGames.Count>0&&(DateTime.UtcNow-wheelLastAction).TotalMilliseconds>=1050;
    if(show!=wheelIdleVisible){wheelIdleVisible=show;redraw=true;if(show){EnsureWheelImages();EnsureWheelDescription();EnsureWheelReview();}}
    if(wheelClock.ElapsedMilliseconds-lastWheelPrefetch>=150){lastWheelPrefetch=wheelClock.ElapsedMilliseconds;EnsureWheelImages();}
@@ -1723,18 +1860,10 @@ namespace AeroGuide {
    }
    return cases.OrderByDescending(c=>Math.Abs(c.Distance)).ToList();
   }
-  // A projected rectangular case: the front, spine and top are real faces of the same 3D box.
-  static PointF CaseProject(float x,float y,float z,float cx,float cy,double yaw,double pitch){
-   double rx=x*Math.Cos(yaw)+z*Math.Sin(yaw),rz=-x*Math.Sin(yaw)+z*Math.Cos(yaw);
-   return new PointF(cx+(float)rx,cy+(float)(y*Math.Cos(pitch)-rz*Math.Sin(pitch)));
-  }
   static PointF FacePoint(PointF tl,PointF tr,PointF bl,float u,float v){
    return new PointF(tl.X+(tr.X-tl.X)*u+(bl.X-tl.X)*v,tl.Y+(tr.Y-tl.Y)*u+(bl.Y-tl.Y)*v);
   }
-  static RectangleF BoundsOf(IEnumerable<PointF> points){
-   var a=points.ToArray();float left=a.Min(p=>p.X),top=a.Min(p=>p.Y);
-   return RectangleF.FromLTRB(left,top,a.Max(p=>p.X),a.Max(p=>p.Y));
-  }
+  static RectangleF BoundsOf(IEnumerable<PointF> points){return PhysicalCasePose.Bounds(points);}
   void GlossCase(Graphics g,PointF[] face,RectangleF bounds,float phase,float intensity){
    // A traveling, low-opacity reflection, clipped to the physical cover surface.
    if(intensity<=0||bounds.Width<1||bounds.Height<1)return;
@@ -1747,28 +1876,35 @@ namespace AeroGuide {
    }
   }
   void DrawWheelCase(Graphics g,WheelCase c){
-   float d=(float)c.Distance,abs=Math.Abs(d),factor=Math.Max(0.58f,1f-0.155f*abs);
-   float size=LibraryWheel?LibraryCaseLayout.CaseScale:1f;
-   float w=82*factor*size,h=118*factor*size,depth=12.5f*factor*size,
-    cx=LibraryWheel?LibraryCaseLayout.CenterX+d*LibraryCaseLayout.Spacing:1066+d*61,
-    cy=LibraryWheel?LibraryCaseLayout.CenterY+abs*6*size:157.5f+abs*6;
-   double yaw=-0.25-Math.Sign(d)*Math.Min(0.92,abs*0.66),pitch=-0.15-abs*0.018;
-   Func<float,float,float,PointF> project=(x,y,z)=>CaseProject(x,y,z,cx,cy,yaw,pitch);
+   float abs=Math.Abs((float)c.Distance);
+   PhysicalCasePose pose=new PhysicalCasePose(c.Distance,LibraryWheel,caseOpenMotion.For(c.Game.Id));
+   float w=pose.Width,h=pose.Height,depth=pose.Depth,factor=pose.Factor;
+   Func<float,float,float,PointF> project=pose.Project;
    PointF tl=project(-w/2,-h/2,depth/2),tr=project(w/2,-h/2,depth/2),bl=project(-w/2,h/2,depth/2),br=project(w/2,h/2,depth/2);
    PointF btl=project(-w/2,-h/2,-depth/2),btr=project(w/2,-h/2,-depth/2),bbl=project(-w/2,h/2,-depth/2),bbr=project(w/2,h/2,-depth/2);
    Color tint=VividColor.Accent(SteamArtwork.Fallback(c.Game.Id),settings.VividLevel);bool focus=abs<0.42f;
    PointF[] face={tl,tr,br,bl},topFace={btl,btr,tr,tl};
-   PointF[] spine=yaw>=0?new[]{btl,tl,bl,bbl}:new[]{tr,btr,bbr,br};
-   RectangleF bounds=BoundsOf(new[]{tl,tr,bl,br,btl,btr,bbl,bbr}),front=BoundsOf(face);
+   PointF[] spine=pose.Yaw>=0?new[]{btl,tl,bl,bbl}:new[]{tr,btr,bbr,br};
+   RectangleF bounds=BoundsOf(new[]{tl,tr,bl,br,btl,btr,bbl,bbr});
    using(SolidBrush shadow=new SolidBrush(Color.FromArgb(focus?105:83,0,0,0)))g.FillEllipse(shadow,bounds.Left-5,bounds.Bottom-7,bounds.Width+10,12);
    using(SolidBrush shadow=new SolidBrush(Color.FromArgb(58,0,0,0)))g.FillPolygon(shadow,face.Select(p=>new PointF(p.X+4,p.Y+5)).ToArray());
-   // Extruded shell, top bevel and dark spine retain depth when cases rotate.
    using(SolidBrush b=new SolidBrush(Mix(bg,tint,0.34f)))g.FillPolygon(b,topFace);
    using(SolidBrush b=new SolidBrush(Mix(bg,tint,0.23f)))g.FillPolygon(b,spine);
    using(Pen edge=new Pen(Mix(bg,tint,0.64f),0.9f)){g.DrawPolygon(edge,topFace);g.DrawPolygon(edge,spine);}
+   Bitmap art=WheelCover(c.Game);
+   if(pose.Open>0.0001f){
+    // Draw rear molded tray, then the sliding optical disc, then the hinged
+    // artwork lid. The lid physically occludes the part of the disc inside.
+    PhysicalCaseArt.DrawTray(g,pose,bg,tint);
+    bounds=RectangleF.Union(bounds,PhysicalCaseArt.DrawDisc(g,pose,art,tint,settings.VividLevel));
+    PhysicalCaseArt.DrawLidEdges(g,pose,bg,tint);
+    tl=pose.Lid(0,0);tr=pose.Lid(1,0);bl=pose.Lid(0,1);br=pose.Lid(1,1);
+    face=new[]{tl,tr,br,bl};
+    bounds=RectangleF.Union(bounds,BoundsOf(face));
+   }
+   RectangleF front=BoundsOf(face);
    using(SolidBrush shell=new SolidBrush(Mix(bg,tint,0.18f)))g.FillPolygon(shell,face);
    using(LinearGradientBrush baseCoat=new LinearGradientBrush(front,Mix(bg,tint,0.30f),Mix(bg,tint,0.07f),90f))g.FillPolygon(baseCoat,face);
-   Bitmap art=WheelCover(c.Game);
    if(art!=null){
     float u0=0.045f,u1=0.955f,v0=0.036f,v1=0.964f;
     // Preserve real artwork proportions, especially a wide fallback header.
