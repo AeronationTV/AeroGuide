@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.5"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.6"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -70,7 +70,7 @@ namespace AeroGuide {
    Expect(batch.Count==2,"multiple new unlocks are grouped and API names compare case-insensitively");
    tracker.Clear();
    Expect(tracker.Observe("1",new[]{old,unlocked}).Count==0,"account reconnect resets achievement baseline without replaying old data");
-   Expect(AchievementUnlockTracker.RunningInterval==20&&AchievementUnlockTracker.IdleInterval==300,"in-game poll is twenty seconds while idle cadence stays five minutes");
+   Expect(AchievementUnlockTracker.RunningInterval==10&&AchievementUnlockTracker.IdleInterval==300,"in-game Web API fallback is ten seconds while idle cadence stays five minutes");
    var celebration=new AchievementCelebration();
    celebration.Begin("1",earned,10);
    Expect(celebration.Advance("1",false,10)&&!celebration.Showing,"hidden panel holds a new celebration briefly without hijacking navigation");
@@ -131,6 +131,90 @@ namespace AeroGuide {
      Expect(restored,"after animation no glow, notification or stray particles remain");
     }
    }
+  }
+  static void KvString(BinaryWriter w,string key,string value){w.Write((byte)1);KvCString(w,key);KvCString(w,value);}
+  static void KvInt(BinaryWriter w,string key,int value){w.Write((byte)2);KvCString(w,key);w.Write(value);}
+  static void KvCString(BinaryWriter w,string value){w.Write(System.Text.Encoding.UTF8.GetBytes(value));w.Write((byte)0);}
+  static void KvObject(BinaryWriter w,string key,Action body){w.Write((byte)0);KvCString(w,key);body();w.Write((byte)8);}
+  static byte[] KvFixture(Action<BinaryWriter> body){
+   using(var m=new MemoryStream())using(var w=new BinaryWriter(m)){body(w);w.Write((byte)8);w.Flush();return m.ToArray();}
+  }
+  static byte[] AchievementSchemaFixture(){
+   return KvFixture(w=>KvObject(w,"123",()=>KvObject(w,"stats",()=>{
+    KvObject(w,"7",()=>{
+     KvString(w,"type","ACHIEVEMENTS");KvObject(w,"bits",()=>{
+      KvObject(w,"0",()=>{KvString(w,"name","ISLAND");KvObject(w,"display",()=>{KvObject(w,"name",()=>KvString(w,"english","Island explorer"));KvObject(w,"desc",()=>KvString(w,"english","Visit the island"));KvInt(w,"hidden",0);KvString(w,"icon",new string('a',40)+".jpg");KvString(w,"icon_gray",new string('b',40));});});
+      KvObject(w,"31",()=>{KvString(w,"name","SECRET");KvObject(w,"display",()=>{KvString(w,"name","Hidden cave");KvInt(w,"hidden",1);KvString(w,"icon","https://invalid.example/unsafe.jpg");});});
+     });
+    });
+    KvObject(w,"8",()=>{KvString(w,"type","INT");KvString(w,"name","KILLS");});
+   })));
+  }
+  static byte[] AchievementPlayerFixture(int data,int t0,int t31,int kills){
+   return KvFixture(w=>KvObject(w,"cache",()=>{
+    KvInt(w,"crc",1234);KvObject(w,"PendingChanges",()=>{});
+    KvObject(w,"7",()=>{KvInt(w,"data",data);KvObject(w,"AchievementTimes",()=>{KvInt(w,"0",t0);KvInt(w,"31",t31);});});
+    KvObject(w,"8",()=>KvInt(w,"data",kills));
+   }));
+  }
+  static void CheckLocalSteamAchievements(){
+   const long start=1800000000;uint account=42,check;
+   string sid=(LocalSteamAchievementReader.IndividualBase+account).ToString(System.Globalization.CultureInfo.InvariantCulture);
+   Expect(LocalSteamAchievementReader.TryAccountId(sid,out check)&&check==account&&!LocalSteamAchievementReader.TryAccountId("1",out check),"local stats path uses validated Steam account ID, not the SteamID64");
+   Expect(LocalSteamAchievementReader.Create("C:\\Steam",sid,"../123",start)==null,"invalid app ID cannot escape the Steam stats folder");
+   var bytes=AchievementSchemaFixture();var schema=SteamBinaryStats.Schema(bytes,"123");
+   Expect(schema.Count==2&&schema[0].Meta.Name=="Island explorer"&&schema[0].Meta.Detail=="Visit the island"&&schema[1].Meta.Hidden,"binary schema decodes English localized titles, descriptions, and hidden flag");
+   Expect(schema[0].Meta.Icon.Contains("/apps/123/"+new string('a',40)+".jpg")&&schema[0].Meta.IconGray.EndsWith(new string('b',40)+".jpg")&&schema[1].Meta.Icon=="","local icon metadata is constrained to a real Steam image hash");
+   var locked=SteamBinaryStats.Player(AchievementPlayerFixture(0,0,0,9900),schema);
+   Expect(locked.Count==2&&locked.All(a=>!a.Done),"ordinary game-stat progress is not an achievement unlock");
+   var historical=SteamBinaryStats.Player(AchievementPlayerFixture(1,(int)start-900,0,1),schema);
+   var tracker=new AchievementUnlockTracker();
+   Expect(tracker.ObserveLocal("123",historical,true,start,start).Count==0,"first local snapshot silently baselines historical unlocks");
+   var fresh=SteamBinaryStats.Player(AchievementPlayerFixture(unchecked((int)0x80000001),(int)start-900,(int)start+1,1),schema);
+   Expect(fresh.Count(a=>a.Done)==2&&fresh.Single(a=>a.ApiName=="SECRET").UnlockTime==start+1,"local player bitmask decodes bit 31 and its actual Unix unlock time");
+   Expect(tracker.ObserveLocal("123",fresh,false,start,start+1).Single().ApiName=="SECRET","new local unlock immediately enters celebration before a web refresh");
+   Expect(tracker.Observe("123",locked).Count==0&&tracker.Observe("123",fresh).Count==0,"stale then caught-up Web API responses never duplicate a local celebration");
+   var merged=AchievementSources.Merge(locked,fresh);
+   Expect(merged.Count(a=>a.Done)==2&&merged.Single(a=>a.ApiName=="SECRET").Name=="Hidden cave","local-positive state survives an older cloud snapshot with title and hidden status intact");
+   var tc=new AchievementUnlockTracker();
+   tc.Observe("123",locked);
+   Expect(tc.ObserveLocal("123",historical,true,start,start).Count==0,"late first local cache read cannot replay an old server-stale unlock");
+   tc=new AchievementUnlockTracker();
+   Expect(tc.ObserveLocal("123",fresh,true,start,start+1).Single().ApiName=="SECRET","first newly created local cache can celebrate a proven current-session unlock only");
+   tc=new AchievementUnlockTracker();tc.ObserveLocal("123",locked,true,start,start);
+   var noTime=SteamBinaryStats.Player(AchievementPlayerFixture(1,0,0,1),schema);
+   Expect(tc.ObserveLocal("123",noTime,false,start,start+1).Count==1,"new bit transition after a local baseline works even without an unlock timestamp");
+   Expect(AchievementUnlockTracker.Cadence(true,true)==10&&AchievementUnlockTracker.Cadence(false,true)==20&&AchievementUnlockTracker.Cadence(false,false)==300,"fast cloud fallback applies even if Steam cannot identify a running game");
+   Expect(LocalSteamAchievementReader.PollMilliseconds==250,"local cache is checked four times per second independently of Web API retries");
+   string root=Path.Combine(Path.GetTempPath(),"AeroGuideLocalStats-"+Guid.NewGuid().ToString("N"));
+   try{
+    string dir=Path.Combine(root,"appcache","stats");Directory.CreateDirectory(dir);
+    string schemaFile=Path.Combine(dir,"UserGameStatsSchema_123.bin"),userFile=Path.Combine(dir,"UserGameStats_42_123.bin");
+    File.WriteAllBytes(schemaFile,bytes);
+    var reader=LocalSteamAchievementReader.Create(root,sid,"123",start);
+    Expect(reader!=null&&reader.Poll(account)==null,"missing local player cache gracefully falls back without throwing");
+    File.WriteAllBytes(userFile,AchievementPlayerFixture(0,0,0,1));
+    Expect(reader.Poll(account+1)==null,"local cache is not read for a different active Steam account");
+    var baseline=reader.Poll(account);
+    Expect(baseline!=null&&baseline.All(a=>!a.Done)&&reader.Poll(account)==null,"first read establishes the local baseline and unchanged bytes do not reparse");
+    var stamp=File.GetLastWriteTimeUtc(userFile);long len=new FileInfo(userFile).Length;
+    // A fixture emulates Steam writing an unlock into an equal-sized file.
+    // The next local check must see it despite a coarse unchanged mtime.
+    byte[] update=AchievementPlayerFixture(1,(int)start+1,0,1);
+    File.WriteAllBytes(userFile,update);File.SetLastWriteTimeUtc(userFile,stamp);
+    var local=reader.Poll(account);
+    Expect(new FileInfo(userFile).Length==len&&local!=null&&local.Single(a=>a.ApiName=="ISLAND").Done,"next local poll sees the exact newly set bit even with unchanged file size and timestamp");
+    Expect(File.ReadAllBytes(userFile).SequenceEqual(update),"Steam stats reader never modifies the user data");
+    File.WriteAllBytes(userFile,update.Take(update.Length/2).ToArray());
+    Expect(reader.Poll(account)==null,"truncated mid-write stats file does not publish a partial snapshot");
+    File.WriteAllBytes(userFile,AchievementPlayerFixture(unchecked((int)0x80000001),(int)start+1,(int)start+2,1));
+    var after=reader.Poll(account);
+    Expect(after!=null&&after.Count(a=>a.Done)==2,"reader recovers after Steam finishes rewriting the stats file");
+    File.WriteAllBytes(schemaFile,new byte[]{99,0});
+    Expect(reader.Poll(account)==null,"unsupported Steam schema revision fails safely to the Web API");
+    File.WriteAllBytes(schemaFile,bytes);File.SetLastWriteTimeUtc(schemaFile,DateTime.UtcNow.AddSeconds(2));
+    Expect(reader.Poll(account)!=null,"schema cache reloads when valid definitions return");
+   }finally{try{Directory.Delete(root,true);}catch{}}
   }
   static void CheckStartupLogo(){
    Settings legacy=Store.Json().Deserialize<Settings>("{}");
@@ -524,24 +608,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.6/AeroGuide_v5.5.6_Windows_x64.msi";
-   Version current=new Version("5.5.5");
-   var release=ReleaseUpdater.Parse(Fixture("v5.5.6",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.5.6"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.5.5",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.7/AeroGuide_v5.5.7_Windows_x64.msi";
+   Version current=new Version("5.5.6");
+   var release=ReleaseUpdater.Parse(Fixture("v5.5.7",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.5.7"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.5.6",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.5.6",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.5.6",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.5.6","",url),"missing digest rejected");
-   Reject(Fixture("v5.5.6",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.5.6",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.5.6",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.5.6",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.5.6",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.5.6",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.5.6",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.5.7",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.5.7",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.5.7","",url),"missing digest rejected");
+   Reject(Fixture("v5.5.7",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.5.7",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.5.7",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.5.7",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.5.7",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.5.7",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.5.7",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.5.6",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.5.7",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");
@@ -554,6 +638,7 @@ namespace AeroGuide {
    CheckVividAndCelebration();
    CheckStartupLogo();
    CheckAchievementCelebrations();
+   CheckLocalSteamAchievements();
    CheckController();
    CheckOwnedCatalog();
    CheckCompactPanels();

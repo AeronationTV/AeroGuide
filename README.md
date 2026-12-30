@@ -1,4 +1,4 @@
-# AeroGuide v5.5.5 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.5.6 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
@@ -6,9 +6,13 @@
 
 AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed for the 2560 × 720 EDGE display.
 
+## Near-real-time local achievement detection (v5.5.6)
+
+AeroGuide now monitors the configured, currently signed-in Steam account's local per-game statistics cache in `appcache/stats`. The small player file is checked every 250 ms on a background worker, its binary achievement masks are decoded with the local schema, and fresh unlocks update progress and trigger the existing edge lighting immediately upon detection, without waiting for the Web API. Local metadata provides the title and icon; cloud metadata supplements it. A stale cloud response cannot undo or duplicate a local unlock. No game-process hook, injected code, Steam DLL, achievement modification or new credentials are used. Local file parsing is best-effort: Steam's private cache format and when Steam writes it are not guaranteed, so exact overlay-to-AeroGuide timing cannot be guaranteed for all titles. Missing, partial, changed-format or account-mismatched files fall back to the Web API, checked every 10 seconds in a detected running game, 20 seconds when the selected achievement panel is visible even if running-game detection fails, and five minutes elsewhere. An initial read does not celebrate old achievements; a current-session local unlock timestamp or a subsequent confirmed bit transition can trigger the notification. See [Steamworks achievement behavior](https://partner.steamgames.com/doc/features/achievements) and [observed local cache format](https://github.com/Adam-Dickinson/Trophy-Locker/blob/main/docs/PROVIDERS.md#local-files-and-plan).
+
 ## Achievement edge lighting (v5.5.5)
 
-When a previously locked Steam achievement is newly reported as unlocked, all four achievement panel edges light up with a softly animated game-accent and gold color sweep. A compact toast slides into the top of the panel with its name and real icon (or a checkmark while art is unavailable). The 3.4-second animation works in Overview and Achievements, groups simultaneous unlocks, and fades out automatically. The progress bar, achievement rows, filters and control buttons stay visible and usable throughout; the toast temporarily covers only the heading/score area. There is no achievement confetti. The first successful sync establishes a silent baseline, duplicates and stale responses cannot replay it, and switching games or accounts clears the presentation. Hidden panels can hold a pending celebration briefly without switching tabs automatically. Themes → Update confetti controls the separate, existing update-restart confetti; it does not affect achievement edge lighting. Steam is polled about every 20 seconds while the selected game runs; notification timing depends on Steam's data availability and is not a real-time push event.
+When a previously locked Steam achievement is newly reported as unlocked, all four achievement panel edges light up with a softly animated game-accent and gold color sweep. A compact toast slides into the top of the panel with its name and real icon (or a checkmark while art is unavailable). The 3.4-second animation works in Overview and Achievements, groups simultaneous unlocks, and fades out automatically. The progress bar, achievement rows, filters and control buttons stay visible and usable throughout; the toast temporarily covers only the heading/score area. There is no achievement confetti. The first successful sync establishes a silent baseline, duplicates and stale responses cannot replay it, and switching games or accounts clears the presentation. Hidden panels can hold a pending celebration briefly without switching tabs automatically. Themes → Update confetti controls the separate, existing update-restart confetti; it does not affect achievement edge lighting. The local feed described above now detects unlocks without waiting for the Web API whenever the valid local cache is available.
 
 ## Interactive 3D game cases (v5.5.3)
 
@@ -73,7 +77,7 @@ The left panel shows Steam achievement progress, three browsable achievements, a
 
 - Open **Connect Steam** or Settings → Set account. Use your SteamID64 and personal user Web API key. The API key registration button opens Steam's official page. Never share the key or enter your Steam password into AeroGuide.
 - If you choose to remember the connection, the key is encrypted with Windows DPAPI (current user) in `%LOCALAPPDATA%\AeroGuide\steam-key.dpapi`. Otherwise it stays in memory. Forget key deletes stored credentials and clears in-memory achievement data.
-- The app uses Steam's GetPlayerAchievements and GetSchemaForGame endpoints. Achievement status refreshes when the selected game changes, roughly every 20 seconds while playing, or every five minutes when idle. Sync requests an immediate update. Steam privacy settings and API support can prevent access; failed refreshes identify old results as cached. Some games have no Steam achievements.
+- The app uses Steam's GetPlayerAchievements and GetSchemaForGame endpoints. Local cache detection supplements these endpoints. Web API refreshes when the selected game changes, roughly every 10 seconds while playing, every 20 seconds while the achievement panel is visible, or every five minutes elsewhere. Sync requests an immediate update. Steam privacy settings and API support can prevent access; failed refreshes identify old results as cached. Some games have no Steam achievements.
 - Spoiler-safe mode can be toggled in Settings. The app never changes your achievement unlock state.
 
 ## Automatic YouTube guides

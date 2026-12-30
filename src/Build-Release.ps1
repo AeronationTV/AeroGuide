@@ -38,18 +38,19 @@ foreach ($notice in $notices) { Copy-Item $notice.FullName (Join-Path $out ("Web
 $references = @('/r:System.dll','/r:System.Core.dll','/r:System.Windows.Forms.dll','/r:System.Drawing.dll','/r:System.Web.Extensions.dll','/r:System.Security.dll')
 foreach ($name in $managed) { $references += "/r:$(Join-Path $out $name)" }
 $core = Join-Path $root 'src\AeroGuide.cs'
+$localStats = Join-Path $root 'src\SteamLocalAchievements.cs'
 $info = Join-Path $root 'src\AssemblyInfo.cs'
 $icon = Join-Path $root 'assets\AeroGuide.ico'
 $manifest = Join-Path $root 'src\AeroGuide.manifest'
 $exe = Join-Path $out 'AeroGuide.exe'
-& $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 @references "/win32icon:$icon" "/win32manifest:$manifest" "/out:$exe" $core $info
+& $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 @references "/win32icon:$icon" "/win32manifest:$manifest" "/out:$exe" $core $localStats $info
 if ($LASTEXITCODE -ne 0) { throw 'AeroGuide compilation failed' }
 # Ensure the result is actually a managed executable, not an embedded-source launcher.
 $identity = [Reflection.AssemblyName]::GetAssemblyName($exe)
 if ($identity.Name -ne 'AeroGuide' -or $identity.Version.ToString() -ne "$version.0") { throw 'Invalid compiled application identity' }
 $testExe = Join-Path $out 'UpdaterTests.exe'
 $tests = Join-Path $root 'src\UpdaterTests.cs'
-& $csc /nologo /target:exe /platform:x64 /codepage:65001 /main:AeroGuide.UpdaterTests @references "/out:$testExe" $core $tests
+& $csc /nologo /target:exe /platform:x64 /codepage:65001 /main:AeroGuide.UpdaterTests @references "/out:$testExe" $core $localStats $tests
 if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed' }
 & $testExe
 if ($LASTEXITCODE -ne 0) { throw 'Update metadata tests failed' }

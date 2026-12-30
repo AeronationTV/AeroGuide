@@ -40,7 +40,7 @@ namespace AeroGuide {
  }
  // Trusted update channel: no API key, cookies, arbitrary mirrors or user-supplied URLs.
  static class ReleaseUpdater {
-  public const string Current="5.5.5";
+  public const string Current="5.5.6";
   public const string Repository="AeronationTV/AeroGuide";
   public const string ReleasesPage="https://github.com/"+Repository+"/releases";
   const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
@@ -271,14 +271,17 @@ namespace AeroGuide {
   }
  }
  public class ScanResult { public List<Game> Games=new List<Game>(); public string Running=""; public string Root=""; }
- public class Achievement {public string ApiName, Name, Detail, Icon, IconGray; public bool Done,Hidden,HiddenKnown;}
+ public class Achievement {public string ApiName, Name, Detail, Icon, IconGray; public bool Done,Hidden,HiddenKnown;public long UnlockTime;}
  // Track only explicitly reported Steam player states. First observation of
  // each API name is a baseline, not an unlock; successful prior unlocks
  // remain known across partial/stale responses for the same account session.
  sealed class AchievementUnlockTracker {
   readonly Dictionary<string,Dictionary<string,bool>> games=new Dictionary<string,Dictionary<string,bool>>(StringComparer.Ordinal);
-  internal const int RunningInterval=20, IdleInterval=300;
-  internal List<Achievement> Observe(string gameId,IEnumerable<Achievement> reported){
+  internal const int RunningInterval=10,VisibleInterval=20,IdleInterval=300;
+  internal static int Cadence(bool playing,bool panelVisible){return playing?RunningInterval:panelVisible?VisibleInterval:IdleInterval;}
+  internal List<Achievement> Observe(string gameId,IEnumerable<Achievement> reported){return ObserveCore(gameId,reported,false,false,0,0);}
+  internal List<Achievement> ObserveLocal(string gameId,IEnumerable<Achievement> reported,bool first,long started,long now){return ObserveCore(gameId,reported,true,first,started,now);}
+  List<Achievement> ObserveCore(string gameId,IEnumerable<Achievement> reported,bool local,bool first,long started,long now){
    var earned=new List<Achievement>();
    if(String.IsNullOrEmpty(gameId)||reported==null)return earned;
    Dictionary<string,bool> state;
@@ -286,7 +289,14 @@ namespace AeroGuide {
    foreach(var entry in reported.Where(a=>a!=null&&!String.IsNullOrWhiteSpace(a.ApiName)).GroupBy(a=>a.ApiName,StringComparer.OrdinalIgnoreCase)){
     Achievement latest=entry.FirstOrDefault(a=>a.Done)??entry.First();
     bool seen;bool known=state.TryGetValue(latest.ApiName,out seen);
-    if(known&&!seen&&latest.Done)earned.Add(latest);
+    bool recent=latest.UnlockTime>0&&latest.UnlockTime>=started&&latest.UnlockTime<=now+5;
+    if(latest.Done&&!(known&&seen)){
+     if(!local&&known)earned.Add(latest);
+     // The initial cache read is a silent baseline for old unlocks, but a
+     // timestamp proving the unlock happened after monitoring began can
+     // celebrate even if Steam just created its first stats file.
+     else if(local&&(recent||(!first&&known&&latest.UnlockTime==0)))earned.Add(latest);
+    }
     state[latest.ApiName]=(known&&seen)||latest.Done;
    }
    return earned;
@@ -418,6 +428,12 @@ namespace AeroGuide {
  static class Steam {
   static string ReadReg(string key,string name){
    try {using(RegistryKey r=Registry.CurrentUser.OpenSubKey(key)){return r==null?"":Convert.ToString(r.GetValue(name,""),CultureInfo.InvariantCulture);}}catch{return "";}
+  }
+  internal static uint ActiveAccountId(){
+   try{using(RegistryKey r=Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam\ActiveProcess")){
+    if(r!=null){object raw=r.GetValue("ActiveUser");return raw is int?unchecked((uint)(int)raw):raw==null?0:Convert.ToUInt32(raw);}
+   }}catch{}
+   return 0;
   }
   public static string DetectSteamId(){
    try{using(RegistryKey r=Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam\ActiveProcess")){
@@ -2776,6 +2792,54 @@ namespace AeroGuide {
   readonly Settings settings=Store.Load();readonly List<Hit> hits=new List<Hit>();readonly System.Windows.Forms.Timer tick=new System.Windows.Forms.Timer();
   readonly Dictionary<string,List<Achievement>> achievements=new Dictionary<string,List<Achievement>>();
   readonly AchievementUnlockTracker achievementUnlocks=new AchievementUnlockTracker();
+  readonly Dictionary<string,List<Achievement>> cloudAchievements=new Dictionary<string,List<Achievement>>();
+  readonly Dictionary<string,List<Achievement>> localAchievements=new Dictionary<string,List<Achievement>>();
+  readonly System.Windows.Forms.Timer localAchievementTimer=new System.Windows.Forms.Timer();
+  LocalSteamAchievementReader localAchievementReader;
+  void ResetLocalAchievements(){
+   localAchievementReader=null;cloudAchievements.Clear();localAchievements.Clear();
+  }
+  List<Achievement> MergeAchievementView(string id){
+   List<Achievement> cloud,local;cloudAchievements.TryGetValue(id,out cloud);localAchievements.TryGetValue(id,out local);
+   var merged=AchievementSources.Merge(cloud,local);achievements[id]=merged;return merged;
+  }
+  void PresentNewAchievements(string id,List<Achievement> earned,List<Achievement> merged){
+   if(earned.Count==0)return;
+   var names=new HashSet<string>(earned.Select(x=>x.ApiName),StringComparer.OrdinalIgnoreCase);
+   CelebrateAchievements(id,merged.Where(x=>x.Done&&names.Contains(x.ApiName)).ToList());
+  }
+  void LocalAchievementTick(object sender,EventArgs e){
+   if(closing||key==""||!SteamId(settings.Selected)||String.IsNullOrEmpty(scan.Root)){localAchievementReader=null;return;}
+   string id=settings.Selected,sid=settings.SteamID,root=scan.Root;int generation=accountGeneration;
+   if(localAchievementReader==null||!localAchievementReader.Matches(root,sid,id)){
+    localAchievementReader=LocalSteamAchievementReader.Create(root,sid,id,AchievementSources.UnixSeconds(DateTime.UtcNow));
+   }
+   LocalSteamAchievementReader reader=localAchievementReader;if(reader==null||reader.Busy)return;
+   reader.Busy=true;
+   ThreadPool.QueueUserWorkItem(_=>{
+    List<Achievement> result=null;
+    try{result=reader.Poll(Steam.ActiveAccountId());}catch{}
+    if(closing)return;
+    try{BeginInvoke((Action)(()=>{
+     reader.Busy=false;
+     if(closing||reader!=localAchievementReader||generation!=accountGeneration||settings.Selected!=id||result==null)return;
+     bool first=!reader.Delivered;reader.Delivered=true;
+     List<Achievement> previous;localAchievements.TryGetValue(id,out previous);
+     // The current catalog is authoritative for names. Retain positive
+     // unlocks within the session even if a temporary cache rewrite omits bits.
+     if(previous!=null){
+      var currentNames=new HashSet<string>(result.Select(x=>x.ApiName),StringComparer.OrdinalIgnoreCase);
+      localAchievements[id]=AchievementSources.Merge(result,previous.Where(x=>x.Done&&currentNames.Contains(x.ApiName)));
+     }else localAchievements[id]=result;
+     List<Achievement> merged=MergeAchievementView(id);
+     List<Achievement> earned=achievementUnlocks.ObserveLocal(id,result,first,reader.Started,AchievementSources.UnixSeconds(DateTime.UtcNow));
+     achievementStatus[id]="Local Steam cache • "+merged.Count(x=>!x.Done)+" remaining";
+     if(earned.Count>0)status="Steam achievement unlocked";
+     PresentNewAchievements(id,earned,merged);InvalidateAchievementPanel();
+    }));}catch{}
+   });
+  }
+
   readonly AchievementCelebration achievementCelebration=new AchievementCelebration();
   readonly Stopwatch achievementClock=Stopwatch.StartNew();
   readonly System.Windows.Forms.Timer achievementTimer=new System.Windows.Forms.Timer();
@@ -2921,7 +2985,7 @@ namespace AeroGuide {
    try{if(File.Exists(Store.KeyPath))key=Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(Store.KeyPath),null,DataProtectionScope.CurrentUser));}catch{key="";}
    try{brandIconStream=new MemoryStream(Convert.FromBase64String(Brand.IconData));brandWindowIcon=new System.Drawing.Icon(brandIconStream,64,64);Icon=brandWindowIcon;brandLogo=brandWindowIcon.ToBitmap();}catch{}
    FormClosed+=(sender,args)=>{DisposeEdgeTray();if(brandLogo!=null)brandLogo.Dispose();if(brandWindowIcon!=null)brandWindowIcon.Dispose();if(brandIconStream!=null)brandIconStream.Dispose();};
-   SelectDisplay();MouseDown+=ClickAt;celebrationTimer.Interval=32;celebrationTimer.Tick+=CelebrationTick;achievementTimer.Interval=32;achievementTimer.Tick+=AchievementAnimationTick;padTimer.Interval=30;padTimer.Tick+=PollPad;padTimer.Start();
+   SelectDisplay();MouseDown+=ClickAt;celebrationTimer.Interval=32;celebrationTimer.Tick+=CelebrationTick;achievementTimer.Interval=32;achievementTimer.Tick+=AchievementAnimationTick;localAchievementTimer.Interval=LocalSteamAchievementReader.PollMilliseconds;localAchievementTimer.Tick+=LocalAchievementTick;padTimer.Interval=30;padTimer.Tick+=PollPad;padTimer.Start();
    Activated+=(sender,args)=>{if(widgetHandoff&&(DateTime.UtcNow-lastWidgetRequest).TotalSeconds>1&&WidgetReturnScreen()!=null){RestoreEdgeDashboard(false);}};
    MouseMove+=(s,e)=>{PointF p=DesignPoint(e.Location);if(wheelDragging){WheelMove(p);Cursor=Cursors.Hand;}else Cursor=hits.Any(h=>h.Rect.Contains(p))||(WheelShown&&WheelTouchArea.Contains(p))?Cursors.Hand:Cursors.Default;};
    MouseUp+=(s,e)=>{if(wheelDragging)WheelEnd(DesignPoint(e.Location));};
@@ -2930,7 +2994,7 @@ namespace AeroGuide {
    wheelTimer.Interval=25;wheelTimer.Tick+=WheelAnimation;wheelTimer.Start();
    storeFadeTimer.Interval=16;storeFadeTimer.Tick+=StoreFadeTick;
    KeyDown+=(s,e)=>{if(StartupOverlay){AdvanceStartup();e.Handled=true;return;}if(guideView!=null&&guideView.ContainsFocus||storeView!=null&&storeView.ContainsFocus)return;if(e.KeyCode==Keys.F11){ToggleFull();e.Handled=true;}if(e.KeyCode==Keys.Escape){if(StoreActive)ToggleLibraryStore();else if(!storeFadeTimer.Enabled){if(full)ToggleFull();else Close();}e.Handled=true;}};
-   tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{InitEdgeTray();BeginStartup();StartScan();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>{GuideLayout();StoreLayout();};FormClosing+=(s,e)=>{if(installingUpdate){if(updateCancel!=null)updateCancel.Cancel();e.Cancel=true;updateMessage="Canceling update…";Invalidate();return;}closing=true;achievementTimer.Stop();achievementTimer.Dispose();celebrationTimer.Stop();celebrationTimer.Dispose();padTimer.Stop();padTimer.Dispose();ExitPadBrowser();tick.Stop();wheelTimer.Stop();StopStoreFade();storeFadeTimer.Dispose();Save();wheelFrame.Dispose();wheelCovers.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(storeView!=null){try{storeView.Dispose();}catch{}storeView=null;}storeCore=null;if(panorama!=null){panorama.Dispose();panorama=null;}ClearPocketRasters();ClearLibraryTiles();foreach(Artwork a in artCache.Values)a.Dispose();};
+   tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{InitEdgeTray();BeginStartup();StartScan();localAchievementTimer.Start();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>{GuideLayout();StoreLayout();};FormClosing+=(s,e)=>{if(installingUpdate){if(updateCancel!=null)updateCancel.Cancel();e.Cancel=true;updateMessage="Canceling update…";Invalidate();return;}closing=true;localAchievementTimer.Stop();localAchievementTimer.Dispose();achievementTimer.Stop();achievementTimer.Dispose();celebrationTimer.Stop();celebrationTimer.Dispose();padTimer.Stop();padTimer.Dispose();ExitPadBrowser();tick.Stop();wheelTimer.Stop();StopStoreFade();storeFadeTimer.Dispose();Save();wheelFrame.Dispose();wheelCovers.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(storeView!=null){try{storeView.Dispose();}catch{}storeView=null;}storeCore=null;if(panorama!=null){panorama.Dispose();panorama=null;}ClearPocketRasters();ClearLibraryTiles();foreach(Artwork a in artCache.Values)a.Dispose();};
   }
   void SelectDisplay(){
    Screen[] screens=Screen.AllScreens;Screen screen=screens.FirstOrDefault(s=>s.DeviceName==settings.Display);
@@ -2949,7 +3013,7 @@ namespace AeroGuide {
   Profile Current {get{return ProfileFor(settings.Selected);}}
   string NameFor(string id){Game g=scan.Games.FirstOrDefault(x=>x.Id==id);if(g!=null)return g.Name;if(ownedById.TryGetValue(id??"",out g))return g.Name;Profile p;return settings.Profiles.TryGetValue(id??"",out p)&&p!=null&&!String.IsNullOrWhiteSpace(p.Name)?p.Name:"No game selected";}
   bool SteamId(string id){return Regex.IsMatch(id??"",@"^\d{1,10}$");}
-  void Choose(string id,bool pin){string previous=settings.Selected;settings.Selected=id;if(pin)settings.AutoFollow=false;achPage=overviewAchPage=0;live=null;liveName="";lastLive=DateTime.MinValue;ProfileFor(id);if(previous!=id){ClearAchievementCelebration();attempts.Remove(id);}FocusWheel(id);EnsureArtwork();MaybeSync(false);Save();Invalidate();}
+  void Choose(string id,bool pin){string previous=settings.Selected;settings.Selected=id;if(pin)settings.AutoFollow=false;achPage=overviewAchPage=0;live=null;liveName="";lastLive=DateTime.MinValue;ProfileFor(id);if(previous!=id){localAchievementReader=null;ClearAchievementCelebration();attempts.Remove(id);}FocusWheel(id);EnsureArtwork();MaybeSync(false);Save();Invalidate();}
   void StartScan(){
    if(scanning)return;scanning=true;lastScan=DateTime.Now;
    ThreadPool.QueueUserWorkItem(_=>{ScanResult r;try{r=Steam.Scan();}catch{r=new ScanResult();}
@@ -3438,7 +3502,7 @@ namespace AeroGuide {
    else Open("https://steamcommunity.com/stats/"+settings.Selected+"/achievements/");
   }
   void ForgetKey(){
-   accountGeneration++;key="";ClearOwnedLibrary();try{if(File.Exists(Store.KeyPath))File.Delete(Store.KeyPath);}catch{MessageBox.Show(this,"Could not remove the encrypted key file. Delete steam-key.dpapi from your AeroGuide data folder to forget it permanently.");}attempts.Clear();achievementStatus.Clear();achievements.Clear();schemas.Clear();achievementUnlocks.Clear();ClearAchievementCelebration();Save();status="Steam API key and session achievement data cleared.";Invalidate();
+   accountGeneration++;key="";ClearOwnedLibrary();try{if(File.Exists(Store.KeyPath))File.Delete(Store.KeyPath);}catch{MessageBox.Show(this,"Could not remove the encrypted key file. Delete steam-key.dpapi from your AeroGuide data folder to forget it permanently.");}attempts.Clear();achievementStatus.Clear();achievements.Clear();ResetLocalAchievements();schemas.Clear();achievementUnlocks.Clear();ClearAchievementCelebration();Save();status="Steam API key and session achievement data cleared.";Invalidate();
   }
   void AccountSetup(){
    string suggested=String.IsNullOrWhiteSpace(settings.SteamID)?Steam.DetectSteamId():settings.SteamID;
@@ -3447,7 +3511,7 @@ namespace AeroGuide {
    string k=Prompt("Steam Web API key","Your own personal key from steamcommunity.com/dev/apikey. This is not your Steam password.",key,false,true);if(k==null)return;
    k=k.Trim();
    if(k!=""&&!Regex.IsMatch(k,@"^[A-Fa-f0-9]{32}$")){MessageBox.Show(this,"Enter a 32-character hexadecimal Steam Web API key.");return;}
-   accountGeneration++;attempts.Clear();achievementStatus.Clear();achievements.Clear();schemas.Clear();achievementUnlocks.Clear();ClearAchievementCelebration();
+   accountGeneration++;attempts.Clear();achievementStatus.Clear();achievements.Clear();ResetLocalAchievements();schemas.Clear();achievementUnlocks.Clear();ClearAchievementCelebration();
    settings.SteamID=id;key=k;ClearOwnedLibrary();try{if(File.Exists(Store.KeyPath))File.Delete(Store.KeyPath);}catch{MessageBox.Show(this,"Could not remove the old encrypted key file. Check your AeroGuide data folder.");}
    if(key!=""&&MessageBox.Show(this,"Remember this key on this Windows account? It will be encrypted with Windows Data Protection. Choose No to keep it only until AeroGuide closes.","Remember Steam connection",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes){
     try{Directory.CreateDirectory(Store.Root);File.WriteAllBytes(Store.KeyPath,ProtectedData.Protect(Encoding.UTF8.GetBytes(key),null,DataProtectionScope.CurrentUser));}catch{MessageBox.Show(this,"Could not remember encrypted key. It will only be used in this session.");}
@@ -3483,7 +3547,7 @@ namespace AeroGuide {
   }
   void MaybeSync(bool force){
    string id=settings.Selected??"";if(busyAch||closing||!SteamId(id)||key==""||String.IsNullOrEmpty(settings.SteamID))return;
-   DateTime last;int cadence=running==id?AchievementUnlockTracker.RunningInterval:AchievementUnlockTracker.IdleInterval;
+   DateTime last;int cadence=AchievementUnlockTracker.Cadence(running==id,AchievementPanelVisible);
    if(!force&&attempts.TryGetValue(id,out last)&&(DateTime.UtcNow-last).TotalSeconds<cadence)return;
    attempts[id]=DateTime.UtcNow;string k=key,sid=settings.SteamID;int generation=accountGeneration;busyAch=true;achievementStatus[id]="Syncing Steam…";Invalidate();
    Dictionary<string,Achievement> knownSchema;schemas.TryGetValue(id,out knownSchema);
@@ -3500,8 +3564,9 @@ namespace AeroGuide {
       string api=Field(item,"apiname");Achievement meta=null;if(schema!=null)schema.TryGetValue(api,out meta);
       string name=Field(item,"name"),detail=Field(item,"description");
       if(meta!=null){if(!String.IsNullOrWhiteSpace(meta.Name))name=meta.Name;if(!String.IsNullOrWhiteSpace(meta.Detail))detail=meta.Detail;}
+      long unlockTime;Int64.TryParse(Field(item,"unlocktime"),NumberStyles.None,CultureInfo.InvariantCulture,out unlockTime);
       string achieved=Field(item,"achieved");bool unlocked=achieved=="1"||achieved.Equals("true",StringComparison.OrdinalIgnoreCase);
-      var parsed=new Achievement(){ApiName=api,Name=String.IsNullOrWhiteSpace(name)?api:name,Detail=detail,Done=unlocked,Icon=meta==null?Field(item,"icon"):meta.Icon,IconGray=meta==null?Field(item,"icongray"):meta.IconGray,Hidden=meta!=null&&meta.Hidden,HiddenKnown=meta!=null&&meta.HiddenKnown};
+      var parsed=new Achievement(){ApiName=api,Name=String.IsNullOrWhiteSpace(name)?api:name,Detail=detail,Done=unlocked,UnlockTime=unlocked?unlockTime:0,Icon=meta==null?Field(item,"icon"):meta.Icon,IconGray=meta==null?Field(item,"icongray"):meta.IconGray,Hidden=meta!=null&&meta.Hidden,HiddenKnown=meta!=null&&meta.HiddenKnown};
       result.Add(parsed);
       if(unlocked||achieved=="0"||achieved.Equals("false",StringComparison.OrdinalIgnoreCase))reported.Add(parsed);
      }
@@ -3516,7 +3581,13 @@ namespace AeroGuide {
     }catch{result=null;reported=null;msg="Couldn't sync Steam. Check key, game details privacy and game support.";}
     if(closing)return;
     try{BeginInvoke((Action)(()=>{busyAch=false;if(generation!=accountGeneration){MaybeSync(false);return;}
-     if(result!=null){achievements[id]=result;if(schema!=null)schemas[id]=schema;CelebrateAchievements(id,achievementUnlocks.Observe(id,reported));}
+     if(result!=null){
+      cloudAchievements[id]=result;if(schema!=null)schemas[id]=schema;
+      List<Achievement> merged=MergeAchievementView(id);
+      PresentNewAchievements(id,achievementUnlocks.Observe(id,reported),merged);
+      msg=merged.Count==0?"Steam returned no achievements.":(localAchievements.ContainsKey(id)?"Local + Steam synced ":"Synced ")+DateTime.Now.ToString("h:mm tt")+" • "+merged.Count(x=>!x.Done)+" remaining";
+     }
+     else if(localAchievements.ContainsKey(id))msg="Steam API unavailable · local cache retained";
      else if(achievements.ContainsKey(id))msg="Sync failed · showing last successful result";
      achievementStatus[id]=msg;
      if(settings.Selected==id)status=msg;
