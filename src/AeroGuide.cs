@@ -40,7 +40,7 @@ namespace AeroGuide {
  }
  // Trusted update channel: no API key, cookies, arbitrary mirrors or user-supplied URLs.
  static class ReleaseUpdater {
-  public const string Current="5.5.3";
+  public const string Current="5.5.4";
   public const string Repository="AeronationTV/AeroGuide";
   public const string ReleasesPage="https://github.com/"+Repository+"/releases";
   const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
@@ -272,6 +272,124 @@ namespace AeroGuide {
  }
  public class ScanResult { public List<Game> Games=new List<Game>(); public string Running=""; public string Root=""; }
  public class Achievement {public string ApiName, Name, Detail, Icon, IconGray; public bool Done,Hidden,HiddenKnown;}
+ // Track only explicitly reported Steam player states. First observation of
+ // each API name is a baseline, not an unlock; successful prior unlocks
+ // remain known across partial/stale responses for the same account session.
+ sealed class AchievementUnlockTracker {
+  readonly Dictionary<string,Dictionary<string,bool>> games=new Dictionary<string,Dictionary<string,bool>>(StringComparer.Ordinal);
+  internal const int RunningInterval=20, IdleInterval=300;
+  internal List<Achievement> Observe(string gameId,IEnumerable<Achievement> reported){
+   var earned=new List<Achievement>();
+   if(String.IsNullOrEmpty(gameId)||reported==null)return earned;
+   Dictionary<string,bool> state;
+   if(!games.TryGetValue(gameId,out state)){state=new Dictionary<string,bool>(StringComparer.OrdinalIgnoreCase);games[gameId]=state;}
+   foreach(var entry in reported.Where(a=>a!=null&&!String.IsNullOrWhiteSpace(a.ApiName)).GroupBy(a=>a.ApiName,StringComparer.OrdinalIgnoreCase)){
+    Achievement latest=entry.FirstOrDefault(a=>a.Done)??entry.First();
+    bool seen;bool known=state.TryGetValue(latest.ApiName,out seen);
+    if(known&&!seen&&latest.Done)earned.Add(latest);
+    state[latest.ApiName]=(known&&seen)||latest.Done;
+   }
+   return earned;
+  }
+  internal void Clear(){games.Clear();}
+ }
+ // Presentation state is independent of the Steam polling thread. Pending
+ // celebrations can wait briefly for the panel; an already seen animation is
+ // never replayed on a tab change, selection change or account reconnect.
+ sealed class AchievementCelebration {
+  internal const double Duration=3.4,PendingLifetime=30;
+  internal string GameId{get;private set;}
+  internal List<Achievement> Earned{get;private set;}
+  double detectedAt,startedAt=-1;
+  internal bool Showing{get{return GameId!=null&&startedAt>=0;}}
+  internal bool Pending{get{return GameId!=null;}}
+  internal double Elapsed(double now){return Showing?Math.Max(0,now-startedAt):0;}
+  internal void Begin(string gameId,List<Achievement> earned,double now){
+   if(String.IsNullOrEmpty(gameId)||earned==null||earned.Count==0)return;
+   if(GameId==gameId&&Earned!=null&&!Showing){
+    Earned=Earned.Concat(earned).GroupBy(a=>a.ApiName,StringComparer.OrdinalIgnoreCase).Select(a=>a.First()).ToList();
+   }else{GameId=gameId;Earned=new List<Achievement>(earned);}
+   detectedAt=now;startedAt=-1;
+  }
+  internal bool Advance(string selected,bool visible,double now){
+   if(!Pending)return false;
+   if(selected!=GameId||(!Showing&&now-detectedAt>=PendingLifetime)||(Showing&&(!visible||Elapsed(now)>=Duration))){Clear();return false;}
+   if(!Showing&&visible)startedAt=now;
+   return true;
+  }
+  internal void Clear(){GameId=null;Earned=null;startedAt=-1;}
+ }
+ static class AchievementCelebrationArt {
+  static readonly Color Gold=Color.FromArgb(255,209,105), Ink=Color.FromArgb(243,249,251);
+  static float Clamp(double t){return (float)Math.Max(0,Math.Min(1,t));}
+  internal static RectangleF Card(RectangleF area){
+   float w=Math.Min(530,area.Width-8),h=area.Height-8;
+   return new RectangleF(area.X+(area.Width-w)/2,area.Y+4,w,h);
+  }
+  static GraphicsPath Round(RectangleF r,float radius){
+   var p=new GraphicsPath();float d=radius*2;
+   p.AddArc(r.X,r.Y,d,d,180,90);p.AddArc(r.Right-d,r.Y,d,d,270,90);
+   p.AddArc(r.Right-d,r.Bottom-d,d,d,0,90);p.AddArc(r.X,r.Bottom-d,d,d,90,90);p.CloseFigure();return p;
+  }
+  static void Text(Graphics g,string s,RectangleF r,float size,Color color,bool bold,bool wrap=false){
+   using(var f=new Font("Segoe UI",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))
+   using(var b=new SolidBrush(color))using(var fmt=new StringFormat()){
+    fmt.LineAlignment=StringAlignment.Center;fmt.Trimming=StringTrimming.EllipsisCharacter;
+    fmt.FormatFlags=wrap?0:StringFormatFlags.NoWrap;g.DrawString(s??"",f,b,r,fmt);
+   }
+  }
+  internal static void Paint(Graphics g,RectangleF area,Bitmap icon,string name,int earned,Color accent,bool confetti,double elapsed){
+   if(elapsed<0||elapsed>=AchievementCelebration.Duration||area.Width<120||area.Height<45)return;
+   RectangleF card=Card(area);GraphicsState saved=g.Save();
+   try{
+    g.SetClip(area,CombineMode.Intersect);g.SmoothingMode=SmoothingMode.AntiAlias;
+    using(var p=Round(card,8)){
+     using(var bg=new LinearGradientBrush(card,Color.FromArgb(22,42,46),Color.FromArgb(16,25,38),0f))g.FillPath(bg,p);
+     float energy=Clamp(1-elapsed/1.45);
+     using(var outline=new Pen(Color.FromArgb(185+(int)(70*energy),Gold),1.1f+energy*.8f))g.DrawPath(outline,p);
+    }
+    float cx=card.X+40,cy=card.Top+card.Height/2;
+    float settle=Clamp(elapsed/.26), pulse=1+.12f*(float)Math.Sin(settle*Math.PI);
+    float size=Math.Min(46,card.Height-29)*pulse;
+    var badge=new RectangleF(cx-size/2,cy-size/2,size,size);
+    // A few short-lived flecks travel around the icon and outside the card,
+    // never across the name or UI controls. No fullscreen flash.
+    if(confetti){
+     Color[] colors={Gold,accent,Color.FromArgb(111,239,174),Color.FromArgb(244,143,192),Ink};
+     double t=Math.Max(0,elapsed);
+     int alpha=(int)(235*Clamp(t/.06)*Clamp((2.1-t)/.65));
+     if(alpha>0)for(int i=0;i<34;i++){
+      double angle=i*2.39996323, speed=28+(i*19%36);
+      float x=cx+(float)(Math.Cos(angle)*speed*t),y=cy+(float)(Math.Sin(angle)*speed*t+12*t*t);
+      if(i>=22){x=card.Right-15+(float)(Math.Cos(angle)*speed*t);y=cy+(float)(Math.Sin(angle)*speed*t+10*t*t);}
+      bool besideIcon=x<card.X+70,besideRight=x>card.Right-23;
+      if(!besideIcon&&!besideRight&&card.Contains(x,y))continue;
+      GraphicsState piece=g.Save();g.TranslateTransform(x,y);g.RotateTransform((float)(i*39+t*(i%2==0?130:-110)));
+      using(var b=new SolidBrush(Color.FromArgb(alpha,colors[i%colors.Length])))g.FillRectangle(b,-2.2f,-1.35f,4.4f,2.7f);
+      g.Restore(piece);
+     }
+    }
+    using(var ring=new Pen(Color.FromArgb((int)(155+95*Clamp(1-elapsed)),Gold),1.6f)){
+     var halo=badge;halo.Inflate(5,5);g.DrawEllipse(ring,halo);
+    }
+    using(var path=Round(badge,5)){
+     using(var bg=new SolidBrush(Color.FromArgb(30,68,55)))g.FillPath(bg,path);
+     GraphicsState clipped=g.Save();g.SetClip(path,CombineMode.Intersect);
+     if(icon!=null){
+      float f=Math.Min(badge.Width/icon.Width,badge.Height/icon.Height);
+      var dest=new RectangleF(cx-icon.Width*f/2,cy-icon.Height*f/2,icon.Width*f,icon.Height*f);
+      g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.DrawImage(icon,dest);
+     }else using(var check=new Pen(Gold,3.2f)){check.StartCap=check.EndCap=LineCap.Round;g.DrawLines(check,new[]{new PointF(cx-9,cy),new PointF(cx-2,cy+7),new PointF(cx+11,cy-8)});}
+     g.Restore(clipped);
+    }
+    float tx=card.X+76,tw=card.Right-tx-25;
+    Text(g,earned==1?"ACHIEVEMENT UNLOCKED":earned+" ACHIEVEMENTS UNLOCKED",new RectangleF(tx,card.Y+7,tw,17),11,Gold,true);
+    Text(g,name,new RectangleF(tx,card.Y+24,tw,card.Height-35),card.Width>400?20:17,Ink,true,true);
+    float progress=Clamp(1-elapsed/AchievementCelebration.Duration);
+    using(var line=new SolidBrush(Color.FromArgb(185,Gold)))g.FillRectangle(line,card.X+12,card.Bottom-4,(card.Width-24)*progress,2);
+   }finally{g.Restore(saved);}
+  }
+ }
  public class LiveData {
   public string Mission {get;set;} public string Region {get;set;} public string Notes {get;set;}
   public List<Item> Objectives {get;set;} public List<Item> Collectibles {get;set;}
@@ -2636,6 +2754,39 @@ namespace AeroGuide {
   }
   readonly Settings settings=Store.Load();readonly List<Hit> hits=new List<Hit>();readonly System.Windows.Forms.Timer tick=new System.Windows.Forms.Timer();
   readonly Dictionary<string,List<Achievement>> achievements=new Dictionary<string,List<Achievement>>();
+  readonly AchievementUnlockTracker achievementUnlocks=new AchievementUnlockTracker();
+  readonly AchievementCelebration achievementCelebration=new AchievementCelebration();
+  readonly Stopwatch achievementClock=Stopwatch.StartNew();
+  readonly System.Windows.Forms.Timer achievementTimer=new System.Windows.Forms.Timer();
+  double AchievementNow{get{return achievementClock.Elapsed.TotalSeconds;}}
+  bool AchievementPanelVisible{get{return !closing&&!StartupOverlay&&!widgetHandoff&&Visible&&(tab=="Overview"||tab=="Achievements");}}
+  RectangleF AchievementPanelArea{get{return tab=="Overview"?CompactPanelLayout.Frame(16,64,392,250):CompactPanelLayout.Frame(16,64,1248,250);}}
+  void InvalidateAchievementPanel(){
+   if(!AchievementPanelVisible||scale<=0)return;RectangleF a=AchievementPanelArea;
+   Invalidate(new Rectangle((int)(ox+a.X*scale),(int)(oy+a.Y*scale),Math.Max(1,(int)(a.Width*scale)+3),Math.Max(1,(int)(a.Height*scale)+3)));
+  }
+  void AchievementAnimationTick(object sender,EventArgs e){
+   bool wasShowing=achievementCelebration.Showing;
+   if(!achievementCelebration.Advance(settings.Selected,AchievementPanelVisible,AchievementNow))achievementTimer.Stop();
+   if(wasShowing||achievementCelebration.Showing)InvalidateAchievementPanel();
+  }
+  void ClearAchievementCelebration(){achievementCelebration.Clear();achievementTimer.Stop();InvalidateAchievementPanel();}
+  void CelebrateAchievements(string id,List<Achievement> earned){
+   if(settings.Selected!=id||earned.Count==0)return;
+   achievementCelebration.Begin(id,earned,AchievementNow);
+   achievementTimer.Start();AchievementAnimationTick(this,EventArgs.Empty);
+  }
+  bool PaintAchievementCelebration(Graphics g,RectangleF area){
+   if(!achievementCelebration.Showing||achievementCelebration.GameId!=settings.Selected)return false;
+   double elapsed=achievementCelebration.Elapsed(AchievementNow);
+   if(elapsed>=AchievementCelebration.Duration)return false;
+   List<Achievement> earned=achievementCelebration.Earned;
+   Achievement first=earned[0];string name=AchievementTitle(first);
+   if(earned.Count>1)name+="  + "+(earned.Count-1)+" more";
+   if(area.Width>600)ArtworkPocket(g,SceneImage,area.X,area.Y,area.Width,area.Height,0.35f);
+   AchievementCelebrationArt.Paint(g,area,GetAchievementIcon(first),name,earned.Count,cyan,settings.Celebrations,elapsed);
+   return true;
+  }
   readonly Dictionary<string,string> achievementStatus=new Dictionary<string,string>();
   readonly Dictionary<string,DateTime> attempts=new Dictionary<string,DateTime>();
   readonly Dictionary<string,Artwork> artCache=new Dictionary<string,Artwork>();
@@ -2751,7 +2902,7 @@ namespace AeroGuide {
    try{if(File.Exists(Store.KeyPath))key=Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(Store.KeyPath),null,DataProtectionScope.CurrentUser));}catch{key="";}
    try{brandIconStream=new MemoryStream(Convert.FromBase64String(Brand.IconData));brandWindowIcon=new System.Drawing.Icon(brandIconStream,64,64);Icon=brandWindowIcon;brandLogo=brandWindowIcon.ToBitmap();}catch{}
    FormClosed+=(sender,args)=>{DisposeEdgeTray();if(brandLogo!=null)brandLogo.Dispose();if(brandWindowIcon!=null)brandWindowIcon.Dispose();if(brandIconStream!=null)brandIconStream.Dispose();};
-   SelectDisplay();MouseDown+=ClickAt;celebrationTimer.Interval=32;celebrationTimer.Tick+=CelebrationTick;padTimer.Interval=30;padTimer.Tick+=PollPad;padTimer.Start();
+   SelectDisplay();MouseDown+=ClickAt;celebrationTimer.Interval=32;celebrationTimer.Tick+=CelebrationTick;achievementTimer.Interval=32;achievementTimer.Tick+=AchievementAnimationTick;padTimer.Interval=30;padTimer.Tick+=PollPad;padTimer.Start();
    Activated+=(sender,args)=>{if(widgetHandoff&&(DateTime.UtcNow-lastWidgetRequest).TotalSeconds>1&&WidgetReturnScreen()!=null){RestoreEdgeDashboard(false);}};
    MouseMove+=(s,e)=>{PointF p=DesignPoint(e.Location);if(wheelDragging){WheelMove(p);Cursor=Cursors.Hand;}else Cursor=hits.Any(h=>h.Rect.Contains(p))||(WheelShown&&WheelTouchArea.Contains(p))?Cursors.Hand:Cursors.Default;};
    MouseUp+=(s,e)=>{if(wheelDragging)WheelEnd(DesignPoint(e.Location));};
@@ -2760,7 +2911,7 @@ namespace AeroGuide {
    wheelTimer.Interval=25;wheelTimer.Tick+=WheelAnimation;wheelTimer.Start();
    storeFadeTimer.Interval=16;storeFadeTimer.Tick+=StoreFadeTick;
    KeyDown+=(s,e)=>{if(StartupOverlay){AdvanceStartup();e.Handled=true;return;}if(guideView!=null&&guideView.ContainsFocus||storeView!=null&&storeView.ContainsFocus)return;if(e.KeyCode==Keys.F11){ToggleFull();e.Handled=true;}if(e.KeyCode==Keys.Escape){if(StoreActive)ToggleLibraryStore();else if(!storeFadeTimer.Enabled){if(full)ToggleFull();else Close();}e.Handled=true;}};
-   tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{InitEdgeTray();BeginStartup();StartScan();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>{GuideLayout();StoreLayout();};FormClosing+=(s,e)=>{if(installingUpdate){if(updateCancel!=null)updateCancel.Cancel();e.Cancel=true;updateMessage="Canceling update…";Invalidate();return;}closing=true;celebrationTimer.Stop();celebrationTimer.Dispose();padTimer.Stop();padTimer.Dispose();ExitPadBrowser();tick.Stop();wheelTimer.Stop();StopStoreFade();storeFadeTimer.Dispose();Save();wheelFrame.Dispose();wheelCovers.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(storeView!=null){try{storeView.Dispose();}catch{}storeView=null;}storeCore=null;if(panorama!=null){panorama.Dispose();panorama=null;}ClearPocketRasters();ClearLibraryTiles();foreach(Artwork a in artCache.Values)a.Dispose();};
+   tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{InitEdgeTray();BeginStartup();StartScan();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>{GuideLayout();StoreLayout();};FormClosing+=(s,e)=>{if(installingUpdate){if(updateCancel!=null)updateCancel.Cancel();e.Cancel=true;updateMessage="Canceling update…";Invalidate();return;}closing=true;achievementTimer.Stop();achievementTimer.Dispose();celebrationTimer.Stop();celebrationTimer.Dispose();padTimer.Stop();padTimer.Dispose();ExitPadBrowser();tick.Stop();wheelTimer.Stop();StopStoreFade();storeFadeTimer.Dispose();Save();wheelFrame.Dispose();wheelCovers.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(storeView!=null){try{storeView.Dispose();}catch{}storeView=null;}storeCore=null;if(panorama!=null){panorama.Dispose();panorama=null;}ClearPocketRasters();ClearLibraryTiles();foreach(Artwork a in artCache.Values)a.Dispose();};
   }
   void SelectDisplay(){
    Screen[] screens=Screen.AllScreens;Screen screen=screens.FirstOrDefault(s=>s.DeviceName==settings.Display);
@@ -2779,12 +2930,12 @@ namespace AeroGuide {
   Profile Current {get{return ProfileFor(settings.Selected);}}
   string NameFor(string id){Game g=scan.Games.FirstOrDefault(x=>x.Id==id);if(g!=null)return g.Name;if(ownedById.TryGetValue(id??"",out g))return g.Name;Profile p;return settings.Profiles.TryGetValue(id??"",out p)&&p!=null&&!String.IsNullOrWhiteSpace(p.Name)?p.Name:"No game selected";}
   bool SteamId(string id){return Regex.IsMatch(id??"",@"^\d{1,10}$");}
-  void Choose(string id,bool pin){string previous=settings.Selected;settings.Selected=id;if(pin)settings.AutoFollow=false;achPage=overviewAchPage=0;live=null;liveName="";lastLive=DateTime.MinValue;ProfileFor(id);if(previous!=id)attempts.Remove(id);FocusWheel(id);EnsureArtwork();MaybeSync(false);Save();Invalidate();}
+  void Choose(string id,bool pin){string previous=settings.Selected;settings.Selected=id;if(pin)settings.AutoFollow=false;achPage=overviewAchPage=0;live=null;liveName="";lastLive=DateTime.MinValue;ProfileFor(id);if(previous!=id){ClearAchievementCelebration();attempts.Remove(id);}FocusWheel(id);EnsureArtwork();MaybeSync(false);Save();Invalidate();}
   void StartScan(){
    if(scanning)return;scanning=true;lastScan=DateTime.Now;
    ThreadPool.QueueUserWorkItem(_=>{ScanResult r;try{r=Steam.Scan();}catch{r=new ScanResult();}
     if(closing)return;try{BeginInvoke((Action)(()=>{scan=r;scanning=false;string old=running;running=r.Running;RefreshWheelGames();
-     if(old!=running){sessionStart=DateTime.Now;if(running!=""){FocusWheel(running);AutoGameGuide(running);}}
+     if(old!=running){sessionStart=DateTime.Now;if(old==settings.Selected&&old!="")attempts.Remove(old);if(running!=""){FocusWheel(running);AutoGameGuide(running);}}
      if(settings.AutoFollow&&running!=""&&settings.Selected!=running&&!Application.OpenForms.Cast<Form>().Any(f=>f!=this&&f.Modal))Choose(running,false);
      if(String.IsNullOrEmpty(settings.Selected)&&r.Games.Count>0&&!Application.OpenForms.Cast<Form>().Any(f=>f!=this&&f.Modal))Choose(r.Games[0].Id,false);
      if(old==running||running=="")status=r.Root==""?"Steam not found · add a title manually":r.Games.Count+" installed Steam titles found";EnsureArtwork();MaybeSync(false);EnsureWheelImages();Invalidate();
@@ -2857,6 +3008,12 @@ namespace AeroGuide {
    // At idle the shimmer invalidates only the case panel; avoid repainting the rest
    // of the second-screen dashboard twenty times per second.
    Rectangle clip=e.ClipRectangle;RectangleF repaint=WheelRepaintArea;
+   RectangleF ap=AchievementPanelArea;
+   if(AchievementPanelVisible&&clip.Left>=Math.Floor(ox+ap.Left*scale)-1&&clip.Top>=Math.Floor(oy+ap.Top*scale)-1&&clip.Right<=Math.Ceiling(ox+ap.Right*scale)+4&&clip.Bottom<=Math.Ceiling(oy+ap.Bottom*scale)+4){
+    hits.RemoveAll(h=>ap.Contains(h.Rect));PaintBackground(g,new RectangleF(0,0,1280,360));
+    if(tab=="Overview"){Panel(g,16,64,392,250);PaintOverviewAchievements(g);}else PaintAchievements(g);
+    PaintPadFocus(g);return;
+   }
    if(WheelShown&&clip.Left>=Math.Floor(ox+repaint.Left*scale)-1&&clip.Top>=Math.Floor(oy+repaint.Top*scale)-1&&clip.Right<=Math.Ceiling(ox+repaint.Right*scale)+4&&clip.Bottom<=Math.Ceiling(oy+repaint.Bottom*scale)+4){
     hits.RemoveAll(h=>repaint.Contains(h.Rect));
     // Restore the shared backdrop and the underlying panel before repainting cases.
@@ -2955,7 +3112,7 @@ namespace AeroGuide {
    Bar(g,30,146,364,done,a.Count,cyan);
    string small=st??(remaining+" remaining");TextAt(g,small,30,154,364,19,10,muted);
    if(a.Count==0){TextAt(g,"Steam returned no achievements for this title.",30,175,364,35,14,muted,false,true,true);ArtworkPocket(g,SceneImage,30,213,364,51,0.18f);}
-   else{
+   else if(!PaintAchievementCelebration(g,new RectangleF(30,174,364,90))){
     overviewAchPage=Math.Max(0,Math.Min(overviewAchPage,Math.Max(0,(a.Count-1)/3)));
     int shown=Math.Min(3,a.Count-overviewAchPage*3);
     for(int i=0;i<shown;i++)AchievementRow(g,a[overviewAchPage*3+i],30,174+i*31,364,29);
@@ -3153,6 +3310,7 @@ namespace AeroGuide {
    Bar(g,30,140,1219,done,all.Count,cyan);
    List<Achievement> a=all.Where(x=>filter=="All"||(filter=="Locked"&&!x.Done)||(filter=="Unlocked"&&x.Done)).ToList();
    achPage=Math.Max(0,Math.Min(achPage,Math.Max(0,(a.Count-1)/8)));
+   if(!PaintAchievementCelebration(g,new RectangleF(30,155,1219,100))){
    for(int i=0;i<8&&i+achPage*8<a.Count;i++){Achievement ac=a[i+achPage*8];float x=30+(i%4)*306,y=155+(i/4)*54;AchievementRow(g,ac,x,y,298,46);}
    int shown=Math.Min(8,Math.Max(0,a.Count-achPage*8));
    if(shown==0){
@@ -3161,6 +3319,7 @@ namespace AeroGuide {
    }else for(int row=0;row<2;row++){
     int occupied=Math.Max(0,Math.Min(4,shown-row*4));int remaining=4-occupied;
     if(remaining>0)ArtworkPocket(g,SceneImage,30+occupied*306,155+row*54,remaining*306-8,46,0.22f);
+   }
    }
    TextAt(g,st??"",30,271,695,28,11,muted);TextAt(g,"Page "+(achPage+1)+" / "+Math.Max(1,(a.Count+7)/8),735,271,210,28,12,muted);
    DrawButton(g,"‹ Previous",960,271,135,31,()=>{achPage=Math.Max(0,achPage-1);});DrawButton(g,"Next ›",1104,271,145,31,()=>{achPage++;});
@@ -3260,7 +3419,7 @@ namespace AeroGuide {
    else Open("https://steamcommunity.com/stats/"+settings.Selected+"/achievements/");
   }
   void ForgetKey(){
-   accountGeneration++;key="";ClearOwnedLibrary();try{if(File.Exists(Store.KeyPath))File.Delete(Store.KeyPath);}catch{MessageBox.Show(this,"Could not remove the encrypted key file. Delete steam-key.dpapi from your AeroGuide data folder to forget it permanently.");}attempts.Clear();achievementStatus.Clear();achievements.Clear();schemas.Clear();Save();status="Steam API key and session achievement data cleared.";Invalidate();
+   accountGeneration++;key="";ClearOwnedLibrary();try{if(File.Exists(Store.KeyPath))File.Delete(Store.KeyPath);}catch{MessageBox.Show(this,"Could not remove the encrypted key file. Delete steam-key.dpapi from your AeroGuide data folder to forget it permanently.");}attempts.Clear();achievementStatus.Clear();achievements.Clear();schemas.Clear();achievementUnlocks.Clear();ClearAchievementCelebration();Save();status="Steam API key and session achievement data cleared.";Invalidate();
   }
   void AccountSetup(){
    string suggested=String.IsNullOrWhiteSpace(settings.SteamID)?Steam.DetectSteamId():settings.SteamID;
@@ -3269,7 +3428,7 @@ namespace AeroGuide {
    string k=Prompt("Steam Web API key","Your own personal key from steamcommunity.com/dev/apikey. This is not your Steam password.",key,false,true);if(k==null)return;
    k=k.Trim();
    if(k!=""&&!Regex.IsMatch(k,@"^[A-Fa-f0-9]{32}$")){MessageBox.Show(this,"Enter a 32-character hexadecimal Steam Web API key.");return;}
-   accountGeneration++;attempts.Clear();achievementStatus.Clear();achievements.Clear();schemas.Clear();
+   accountGeneration++;attempts.Clear();achievementStatus.Clear();achievements.Clear();schemas.Clear();achievementUnlocks.Clear();ClearAchievementCelebration();
    settings.SteamID=id;key=k;ClearOwnedLibrary();try{if(File.Exists(Store.KeyPath))File.Delete(Store.KeyPath);}catch{MessageBox.Show(this,"Could not remove the old encrypted key file. Check your AeroGuide data folder.");}
    if(key!=""&&MessageBox.Show(this,"Remember this key on this Windows account? It will be encrypted with Windows Data Protection. Choose No to keep it only until AeroGuide closes.","Remember Steam connection",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes){
     try{Directory.CreateDirectory(Store.Root);File.WriteAllBytes(Store.KeyPath,ProtectedData.Protect(Encoding.UTF8.GetBytes(key),null,DataProtectionScope.CurrentUser));}catch{MessageBox.Show(this,"Could not remember encrypted key. It will only be used in this session.");}
@@ -3305,25 +3464,27 @@ namespace AeroGuide {
   }
   void MaybeSync(bool force){
    string id=settings.Selected??"";if(busyAch||closing||!SteamId(id)||key==""||String.IsNullOrEmpty(settings.SteamID))return;
-   DateTime last;int cadence=running==id?60:300;
+   DateTime last;int cadence=running==id?AchievementUnlockTracker.RunningInterval:AchievementUnlockTracker.IdleInterval;
    if(!force&&attempts.TryGetValue(id,out last)&&(DateTime.UtcNow-last).TotalSeconds<cadence)return;
    attempts[id]=DateTime.UtcNow;string k=key,sid=settings.SteamID;int generation=accountGeneration;busyAch=true;achievementStatus[id]="Syncing Steam…";Invalidate();
    Dictionary<string,Achievement> knownSchema;schemas.TryGetValue(id,out knownSchema);
    ThreadPool.QueueUserWorkItem(_=>{
-    List<Achievement> result=null;string msg="";var schema=knownSchema;
+    List<Achievement> result=null,reported=null;string msg="";var schema=knownSchema;
     try{
      string url="https://api.steampowered.com/ISteamUserStats/GetPlayerAchievements/v1/?key="+Uri.EscapeDataString(k)+"&steamid="+Uri.EscapeDataString(sid)+"&appid="+Uri.EscapeDataString(id)+"&l=english";
      var player=Dict(GetJson(url),"playerstats");
      if(player==null||(player.ContainsKey("success")&&!Convert.ToBoolean(player["success"])))throw new Exception("Steam did not return achievements.");
      // Fetch game metadata once per session. It provides names, descriptions and secret flags.
      if(schema==null){try{schema=GetSchema(id,k);}catch{schema=null;}}
-     result=new List<Achievement>();
+     result=new List<Achievement>();reported=new List<Achievement>();
      foreach(var item in ArrayField(player,"achievements")){
       string api=Field(item,"apiname");Achievement meta=null;if(schema!=null)schema.TryGetValue(api,out meta);
       string name=Field(item,"name"),detail=Field(item,"description");
       if(meta!=null){if(!String.IsNullOrWhiteSpace(meta.Name))name=meta.Name;if(!String.IsNullOrWhiteSpace(meta.Detail))detail=meta.Detail;}
-      bool unlocked=Field(item,"achieved")=="1"||Field(item,"achieved").Equals("true",StringComparison.OrdinalIgnoreCase);
-      result.Add(new Achievement(){ApiName=api,Name=String.IsNullOrWhiteSpace(name)?api:name,Detail=detail,Done=unlocked,Icon=meta==null?Field(item,"icon"):meta.Icon,IconGray=meta==null?Field(item,"icongray"):meta.IconGray,Hidden=meta!=null&&meta.Hidden,HiddenKnown=meta!=null&&meta.HiddenKnown});
+      string achieved=Field(item,"achieved");bool unlocked=achieved=="1"||achieved.Equals("true",StringComparison.OrdinalIgnoreCase);
+      var parsed=new Achievement(){ApiName=api,Name=String.IsNullOrWhiteSpace(name)?api:name,Detail=detail,Done=unlocked,Icon=meta==null?Field(item,"icon"):meta.Icon,IconGray=meta==null?Field(item,"icongray"):meta.IconGray,Hidden=meta!=null&&meta.Hidden,HiddenKnown=meta!=null&&meta.HiddenKnown};
+      result.Add(parsed);
+      if(unlocked||achieved=="0"||achieved.Equals("false",StringComparison.OrdinalIgnoreCase))reported.Add(parsed);
      }
      // The schema is the complete achievement catalog. Merge entries missing
      // from a successful explicit player achievement list as not unlocked.
@@ -3333,10 +3494,10 @@ namespace AeroGuide {
      }
      result=result.OrderBy(x=>x.Done).ThenBy(x=>x.Name,StringComparer.CurrentCultureIgnoreCase).ToList();
      msg=result.Count==0?"Steam returned no achievements.":"Synced "+DateTime.Now.ToString("h:mm tt")+" • "+result.Count(x=>!x.Done)+" remaining";
-    }catch{msg="Couldn't sync Steam. Check key, game details privacy and game support.";}
+    }catch{result=null;reported=null;msg="Couldn't sync Steam. Check key, game details privacy and game support.";}
     if(closing)return;
     try{BeginInvoke((Action)(()=>{busyAch=false;if(generation!=accountGeneration){MaybeSync(false);return;}
-     if(result!=null){achievements[id]=result;if(schema!=null)schemas[id]=schema;}
+     if(result!=null){achievements[id]=result;if(schema!=null)schemas[id]=schema;CelebrateAchievements(id,achievementUnlocks.Observe(id,reported));}
      else if(achievements.ContainsKey(id))msg="Sync failed · showing last successful result";
      achievementStatus[id]=msg;
      if(settings.Selected==id)status=msg;

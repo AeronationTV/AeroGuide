@@ -1,10 +1,14 @@
-# AeroGuide v5.5.3 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.5.4 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
 **[Download the latest Windows package](https://github.com/AeronationTV/AeroGuide/releases/latest)** · [View release history](https://github.com/AeronationTV/AeroGuide/releases)
 
 AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed for the 2560 × 720 EDGE display.
+
+## Achievement celebrations (v5.5.4)
+
+When a previously locked Steam achievement is newly reported as unlocked, the achievement panel briefly displays its name and real icon (or a checkmark while art is unavailable), a gold highlight, and a local confetti burst. The 3.4-second celebration works in Overview and Achievements, groups simultaneous unlocks and returns to the list automatically. The first successful sync establishes a silent baseline, duplicates and stale responses cannot replay it, and switching games or accounts clears the presentation. Hidden panels can hold a pending celebration briefly without switching tabs automatically. Themes → Confetti disables the decorative particles while retaining the achievement notice. Steam is polled about every 20 seconds while the selected game runs; notification timing depends on Steam's data availability and is not a real-time push event.
 
 ## Interactive 3D game cases (v5.5.3)
 
@@ -69,7 +73,7 @@ The left panel shows Steam achievement progress, three browsable achievements, a
 
 - Open **Connect Steam** or Settings → Set account. Use your SteamID64 and personal user Web API key. The API key registration button opens Steam's official page. Never share the key or enter your Steam password into AeroGuide.
 - If you choose to remember the connection, the key is encrypted with Windows DPAPI (current user) in `%LOCALAPPDATA%\AeroGuide\steam-key.dpapi`. Otherwise it stays in memory. Forget key deletes stored credentials and clears in-memory achievement data.
-- The app uses Steam's GetPlayerAchievements and GetSchemaForGame endpoints. Achievement status refreshes when the selected game changes, roughly every minute while playing, or every five minutes when idle. Sync requests an immediate update. Steam privacy settings and API support can prevent access; failed refreshes identify old results as cached. Some games have no Steam achievements.
+- The app uses Steam's GetPlayerAchievements and GetSchemaForGame endpoints. Achievement status refreshes when the selected game changes, roughly every 20 seconds while playing, or every five minutes when idle. Sync requests an immediate update. Steam privacy settings and API support can prevent access; failed refreshes identify old results as cached. Some games have no Steam achievements.
 - Spoiler-safe mode can be toggled in Settings. The app never changes your achievement unlock state.
 
 ## Automatic YouTube guides
