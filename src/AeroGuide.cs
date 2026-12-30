@@ -40,7 +40,7 @@ namespace AeroGuide {
  }
  // Trusted update channel: no API key, cookies, arbitrary mirrors or user-supplied URLs.
  static class ReleaseUpdater {
-  public const string Current="5.5.9";
+  public const string Current="5.5.10";
   public const string Repository="AeronationTV/AeroGuide";
   public const string ReleasesPage="https://github.com/"+Repository+"/releases";
   const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
@@ -279,6 +279,12 @@ namespace AeroGuide {
   internal static int Alpha(int value){return (int)Math.Round(255*(100-Normalize(value))/100.0);}
   internal static Color Muted(int value){return ArtworkScene.Mix(ColorTranslator.FromHtml("#9BAFBE"),ColorTranslator.FromHtml("#F1F7FA"),Math.Min(0.90f,Math.Max(0,Normalize(value)-DefaultTransparency)*0.014f));}
   internal static int ShadowAlpha(int value){return Math.Min(235,Math.Max(0,Normalize(value)-40)*7);}
+  internal const int BorderlessFrom=80;
+  internal static bool ShowBorder(int value){return Normalize(value)<BorderlessFrom;}
+  internal static void DrawBorder(Graphics g,Color color,GraphicsPath path,float scale,int transparency){
+   if(!ShowBorder(transparency))return;
+   using(Pen pen=new Pen(color,CompactPanelLayout.Hairline(scale)))g.DrawPath(pen,path);
+  }
  }
  sealed class GameLaunchState {
   internal string ActiveId{get;private set;}
@@ -2220,7 +2226,7 @@ namespace AeroGuide {
    DrawButton(g,"‹",884,142,28,42,()=>MoveWheel(-1));DrawButton(g,"›",1220,142,28,42,()=>MoveWheel(1));
    Game focused=WheelFocus;
    if(wheelIdleVisible&&focused!=null){
-    Rect(g,Mix(panel,cyan,0.075f),882,219,368,55,5);HairlineOutline(g,Mix(border,cyan,0.27f),new RectangleF(882,219,368,55),5);
+    Rect(g,Mix(panel,cyan,0.075f),882,219,368,55,5);PanelBorder(g,Mix(border,cyan,0.27f),new RectangleF(882,219,368,55),5);
     TextAt(g,focused.Name,889,220,240,17,12,white,true);
     WheelReview review;bool hasReview=wheelReviews.TryGetValue(focused.Id,out review);
     string rating=!hasReview?"Reviews…":!review.Available?"No review data":review.Total==0?"No reviews":review.Percent+"% positive";
@@ -2257,7 +2263,7 @@ namespace AeroGuide {
    HitBox(WheelTouchArea,SelectWheelGame);
    DrawButton(g,"‹",34,205,28,42,()=>MoveWheel(-1));DrawButton(g,"›",738,205,28,42,()=>MoveWheel(1));
    Rect(g,Mix(panel,cyan,0.075f),detail.X,detail.Y,detail.Width,detail.Height,8);
-   HairlineOutline(g,Mix(border,cyan,0.27f),detail,6);
+   PanelBorder(g,Mix(border,cyan,0.27f),detail,6);
    if(focused==null)return;
    string gameStatus=SteamLibraryCatalog.GameStatus(focused,running);
    Color statusColor=focused.Id==running&&focused.Installed?green:focused.Owned&&!focused.Installed?gold:muted;
@@ -3243,10 +3249,15 @@ namespace AeroGuide {
    using(GraphicsPath path=Round(frame.X,frame.Y,frame.Width,frame.Height,radius))
    using(Pen pen=new Pen(c,CompactPanelLayout.Hairline(scale)))g.DrawPath(pen,path);
   }
+  void PanelBorder(Graphics g,Color color,RectangleF frame,float radius){
+   if(!PanelAppearance.ShowBorder(settings.PanelTransparency))return;
+   using(GraphicsPath path=Round(frame.X,frame.Y,frame.Width,frame.Height,radius))
+    PanelAppearance.DrawBorder(g,color,path,scale,settings.PanelTransparency);
+  }
   void Panel(Graphics g,float x,float y,float w,float h){
    RectangleF frame=CompactPanelLayout.Frame(x,y,w,h);
    Rect(g,Color.FromArgb(PanelAppearance.Alpha(settings.PanelTransparency),Mix(panel,cyan,0.035f)),frame.X,frame.Y,frame.Width,frame.Height,6);
-   HairlineOutline(g,Mix(border,cyan,0.22f),frame,6);
+   PanelBorder(g,Mix(border,cyan,0.22f),frame,6);
   }
   void DrawLabel(Graphics g,string t,float x,float y,float w){TextAt(g,t,x,y,w,20,11,muted,true);}
   void Bar(Graphics g,float x,float y,float w,int done,int total,Color color){Rect(g,ColorTranslator.FromHtml("#20313E"),x,y,w,6,3);if(total>0&&done>0)Rect(g,color,x,y,w*Math.Min(1,done/(float)total),6,3);}
@@ -3628,7 +3639,7 @@ namespace AeroGuide {
    if(panorama!=null){GraphicsState saved=g.Save();using(GraphicsPath path=Round(preview.X,preview.Y,preview.Width,preview.Height,6)){g.SetClip(path,CombineMode.Intersect);g.DrawImage(panorama,preview);}g.Restore(saved);}
    // Sample the actual artwork with the same fill used by every dashboard panel.
    Rect(g,Color.FromArgb(PanelAppearance.Alpha(settings.PanelTransparency),Mix(panel,cyan,0.035f)),778,107,220,78,5);
-   HairlineOutline(g,Mix(border,cyan,0.22f),new RectangleF(778,107,220,78),5);
+   PanelBorder(g,Mix(border,cyan,0.22f),new RectangleF(778,107,220,78),5);
    TextAt(g,NameFor(settings.Selected),790,115,196,26,15,white,true);
    TextAt(g,"Panel preview",790,142,196,20,12,muted);Bar(g,790,169,194,3,5,cyan);
    Outline(g,Mix(border,cyan,0.26f),preview.X,preview.Y,preview.Width,preview.Height,6);

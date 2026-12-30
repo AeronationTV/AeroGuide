@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.9"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.10"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -346,6 +346,18 @@ namespace AeroGuide {
    Expect(clear.R>solid.R+40&&clear.G>solid.G+30,"increased transparency reveals real background art");
    Expect(Contrast(PanelAppearance.Muted(40),clear)>=4.5,"muted text brightens against the more transparent panel");
    Expect(PanelAppearance.Muted(100).R>PanelAppearance.Muted(40).R&&PanelAppearance.ShadowAlpha(100)>200&&PanelAppearance.ShadowAlpha(19)==0,"full transparency retains bright foreground labels with protective dark text halo");
+   Expect(PanelAppearance.ShowBorder(0)&&PanelAppearance.ShowBorder(79)&&!PanelAppearance.ShowBorder(80)&&!PanelAppearance.ShowBorder(90)&&!PanelAppearance.ShowBorder(100),"panel borders disappear at exactly 80 percent transparency and return below it");
+   using(Bitmap borderSample=new Bitmap(96,48))using(var path=new System.Drawing.Drawing2D.GraphicsPath()){
+    path.AddRectangle(new RectangleF(10,10,76,28));
+    foreach(int value in new[]{79,80,90,100,79}){
+     using(Graphics g=Graphics.FromImage(borderSample)){
+      g.Clear(art);PanelAppearance.DrawBorder(g,Color.White,path,1f,value);
+     }
+     bool changed=false;
+     for(int y=0;y<borderSample.Height&&!changed;y++)for(int x=0;x<borderSample.Width&&!changed;x++)changed=borderSample.GetPixel(x,y).ToArgb()!=art.ToArgb();
+     Expect(changed==(value<80),"panel border native drawing at "+value+"% transparency");
+    }
+   }
    using(Bitmap sample=new Bitmap(60,30)){
     using(Graphics g=Graphics.FromImage(sample)){
      g.Clear(art);
@@ -687,24 +699,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.10/AeroGuide_v5.5.10_Windows_x64.msi";
-   Version current=new Version("5.5.9");
-   var release=ReleaseUpdater.Parse(Fixture("v5.5.10",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.5.10"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.5.9",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.11/AeroGuide_v5.5.11_Windows_x64.msi";
+   Version current=new Version("5.5.10");
+   var release=ReleaseUpdater.Parse(Fixture("v5.5.11",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.5.11"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.5.10",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.5.10",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.5.10",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.5.10","",url),"missing digest rejected");
-   Reject(Fixture("v5.5.10",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.5.10",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.5.10",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.5.10",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.5.10",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.5.10",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.5.10",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.5.11",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.5.11",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.5.11","",url),"missing digest rejected");
+   Reject(Fixture("v5.5.11",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.5.11",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.5.11",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.5.11",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.5.11",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.5.11",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.5.11",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.5.10",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.5.11",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");

@@ -1,4 +1,4 @@
-# AeroGuide v5.5.9 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.5.10 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
@@ -6,11 +6,15 @@
 
 AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed for the 2560 × 720 EDGE display.
 
+## Borderless high-transparency panels (v5.5.10)
+
+At 80–100% panel transparency, dashboard panel outlines and game-detail panel outlines are removed automatically, including the panel sample in Themes. Below 80% the original thin outline returns. The fill still follows the selected transparency; buttons, artwork trim, case bevels and achievement edge-light celebrations retain their original appearance.
+
 ## Larger game-title artwork and full panel transparency (v5.5.9)
 
 The Overview header displays a 264 × 92 native-pixel artwork tile immediately beside the selected game title. It prefers the actual landscape game artwork with cover fallback, fits the complete image without stretching or cropping, and uses a subdued matching background for any unused space. Long game titles wrap beside it. The original v5.5.7 Overview carousel stage, shade, case clipping, scrolling, opening discs and shimmer are restored; the Library cases and embedded browser are unchanged.
 
-Themes → Panel transparency now supports the full 0–100% range. At 100% the dashboard panel fill is completely transparent, leaving the underlying game artwork visible. Foreground buttons, text, borders and native web content remain; labels brighten and gain a dark glyph halo at higher transparency. Tap the track at 0, 25, 50, 75 or 100%, or use the plus/minus controls for 5% steps. The default remains 19% and the preference persists. Automatic launch following from v5.5.8 is retained.
+Themes → Panel transparency now supports the full 0–100% range. At 100% the dashboard panel fill is completely transparent, leaving the underlying game artwork visible. Foreground buttons, text and native web content remain; labels brighten and gain a dark glyph halo at higher transparency. Tap the track at 0, 25, 50, 75 or 100%, or use the plus/minus controls for 5% steps. The default remains 19% and the preference persists. Automatic launch following from v5.5.8 is retained.
 
 ## Automatic game launch refresh and panel transparency (v5.5.8)
 
