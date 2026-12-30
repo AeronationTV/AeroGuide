@@ -40,7 +40,7 @@ namespace AeroGuide {
  }
  // Trusted update channel: no API key, cookies, arbitrary mirrors or user-supplied URLs.
  static class ReleaseUpdater {
-  public const string Current="5.5.8";
+  public const string Current="5.5.9";
   public const string Repository="AeronationTV/AeroGuide";
   public const string ReleasesPage="https://github.com/"+Repository+"/releases";
   const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
@@ -274,10 +274,11 @@ namespace AeroGuide {
  // Registry is the primary launch signal; process snapshots are a fallback.
  // Repeated scans never steal a manually browsed selection. A launch is an event.
  static class PanelAppearance {
-  internal const int DefaultTransparency=19,MaxTransparency=40;
+  internal const int DefaultTransparency=19,MaxTransparency=100;
   internal static int Normalize(int value){return Math.Max(0,Math.Min(MaxTransparency,value));}
   internal static int Alpha(int value){return (int)Math.Round(255*(100-Normalize(value))/100.0);}
-  internal static Color Muted(int value){return ArtworkScene.Mix(ColorTranslator.FromHtml("#9BAFBE"),ColorTranslator.FromHtml("#F1F7FA"),Math.Max(0,Normalize(value)-DefaultTransparency)*0.014f);}
+  internal static Color Muted(int value){return ArtworkScene.Mix(ColorTranslator.FromHtml("#9BAFBE"),ColorTranslator.FromHtml("#F1F7FA"),Math.Min(0.90f,Math.Max(0,Normalize(value)-DefaultTransparency)*0.014f));}
+  internal static int ShadowAlpha(int value){return Math.Min(235,Math.Max(0,Normalize(value)-40)*7);}
  }
  sealed class GameLaunchState {
   internal string ActiveId{get;private set;}
@@ -1110,6 +1111,31 @@ namespace AeroGuide {
  }
  // Store focus mode uses the actual client viewport, not the dashboard's
  // fixed-aspect letterboxed panel. Only one low-profile touch toolbar remains.
+ // The game-case shelf remains independent of the featured title artwork.
+ static class OverviewCaseShelf {
+  internal static readonly RectangleF Stage=new RectangleF(882,96,368,137);
+  internal static readonly RectangleF Clip=new RectangleF(915,97,302,136);
+  internal static readonly RectangleF Arc=new RectangleF(914,194,306,47);
+  internal const float Dim=0.36f;
+ }
+ // A dedicated landscape thumbnail beside the Overview title. No controls or
+ // panels change size. Fit uses the entire real asset rather than cropping it.
+ static class OverviewTitleArt {
+  internal static readonly RectangleF Art=new RectangleF(773,4,132,46);
+  internal static readonly RectangleF Title=new RectangleF(913,5,197,44);
+  internal static RectangleF Fit(int width,int height,RectangleF area){
+   if(width<=0||height<=0||area.Width<=0||area.Height<=0)return RectangleF.Empty;
+   float ratio=Math.Min(area.Width/width,area.Height/height);
+   float w=width*ratio,h=height*ratio;
+   return new RectangleF(area.X+(area.Width-w)/2,area.Y+(area.Height-h)/2,w,h);
+  }
+  internal static void Draw(Graphics g,Bitmap image,RectangleF area,int vivid){
+   if(image==null)return;
+   RectangleF dest=Fit(image.Width,image.Height,area);
+   if(dest.IsEmpty)return;
+   VividColor.Draw(g,image,dest,new RectangleF(0,0,image.Width,image.Height),vivid);
+  }
+ }
  static class CompactPanelLayout {
   internal static RectangleF Frame(float x,float y,float width,float height){
    float right=x+width;
@@ -2176,7 +2202,7 @@ namespace AeroGuide {
    bool complete=wheelFrame.Render(pixels,frame=>{
     frame.ScaleTransform(2f,2f);frame.TranslateTransform(-stage.X,-stage.Y);
     Rect(frame,Mix(bg,cyan,0.045f),stage.X,stage.Y,stage.Width,stage.Height,8);
-    ArtworkPocket(frame,backdrop,stage.X,stage.Y,stage.Width,stage.Height,dim,LibraryWheel);
+    ArtworkPocket(frame,backdrop,stage.X,stage.Y,stage.Width,stage.Height,dim);
     using(Pen rail=new Pen(Mix(border,cyan,0.25f),1.2f))frame.DrawArc(rail,arc.X,arc.Y,arc.Width,arc.Height,180,180);
     GraphicsState state=frame.Save();frame.SetClip(clip,CombineMode.Intersect);
     foreach(WheelCase c in VisibleCases())DrawWheelCase(frame,c);
@@ -2187,12 +2213,9 @@ namespace AeroGuide {
    if(ready!=null)g.DrawImage(ready,stage,new RectangleF(0,0,ready.Width,ready.Height),GraphicsUnit.Pixel);
   }
   void PaintWheel(Graphics g){
-   Panel(g,868,64,396,250);
-   if(wheelGames.Count==0){DrawLabel(g,"GAME CASES",882,73,176);TextAt(g,"No installed Steam games found",882,125,368,42,18,white,true,true);TextAt(g,"Open Steam, rescan your library, or choose a saved profile.",892,169,348,47,13,muted,false,true,true);ArtworkPocket(g,SceneImage,882,219,368,47,0.22f);DrawButton(g,"Open library",882,273,368,29,()=>SetTab("Library"),true);return;}
-   PaintCaseShelf(g,new RectangleF(882,70,368,163),new RectangleF(915,97,302,136),SceneImage,0.12f,new RectangleF(914,194,306,47));
-   // Art extends behind the shelf heading; retain a readable heading and count.
-   Rect(g,Color.FromArgb(202,bg),886,72,360,22,5);
-   DrawLabel(g,"GAME CASES",892,73,176);TextAt(g,wheelGames.Count+" installed",1065,72,177,23,11,muted,true,true);
+   Panel(g,868,64,396,250);DrawLabel(g,"GAME CASES",882,73,176);TextAt(g,wheelGames.Count+" installed",1065,72,184,23,11,muted,true,true);
+   if(wheelGames.Count==0){TextAt(g,"No installed Steam games found",882,125,368,42,18,white,true,true);TextAt(g,"Open Steam, rescan your library, or choose a saved profile.",892,169,348,47,13,muted,false,true,true);ArtworkPocket(g,SceneImage,882,219,368,47,0.22f);DrawButton(g,"Open library",882,273,368,29,()=>SetTab("Library"),true);return;}
+   PaintCaseShelf(g,OverviewCaseShelf.Stage,OverviewCaseShelf.Clip,SceneImage,OverviewCaseShelf.Dim,OverviewCaseShelf.Arc);
    HitBox(WheelTouchArea,SelectWheelGame);
    DrawButton(g,"‹",884,142,28,42,()=>MoveWheel(-1));DrawButton(g,"›",1220,142,28,42,()=>MoveWheel(1));
    Game focused=WheelFocus;
@@ -3198,7 +3221,17 @@ namespace AeroGuide {
   void TextAt(Graphics g,string t,float x,float y,float w,float h,float size,Color c,bool bold=false,bool center=false,bool wrap=false){
    using(Font f=new Font("Segoe UI",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))using(SolidBrush b=new SolidBrush(c))using(StringFormat fmt=new StringFormat()){
     fmt.Alignment=center?StringAlignment.Center:StringAlignment.Near;fmt.LineAlignment=StringAlignment.Center;
-    fmt.FormatFlags=wrap?(StringFormatFlags)0:StringFormatFlags.NoWrap;fmt.Trimming=StringTrimming.EllipsisCharacter;g.DrawString(t??"",f,b,new RectangleF(x,y,w,h),fmt);
+    fmt.FormatFlags=wrap?(StringFormatFlags)0:StringFormatFlags.NoWrap;fmt.Trimming=StringTrimming.EllipsisCharacter;
+    // Full transparency means no panel fill, not invisible foreground elements.
+    // A subtle dark glyph halo protects legibility over bright game artwork.
+    int shadow=PanelAppearance.ShadowAlpha(settings.PanelTransparency);
+    if(shadow>0)using(SolidBrush halo=new SolidBrush(Color.FromArgb(shadow,Color.Black))){
+     g.DrawString(t??"",f,halo,new RectangleF(x-0.8f,y,w,h),fmt);
+     g.DrawString(t??"",f,halo,new RectangleF(x+0.8f,y,w,h),fmt);
+     g.DrawString(t??"",f,halo,new RectangleF(x,y-0.8f,w,h),fmt);
+     g.DrawString(t??"",f,halo,new RectangleF(x,y+0.8f,w,h),fmt);
+    }
+    g.DrawString(t??"",f,b,new RectangleF(x,y,w,h),fmt);
    }
   }
   void DrawButton(Graphics g,string t,float x,float y,float w,float h,Action a,bool primary=false){
@@ -3260,15 +3293,23 @@ namespace AeroGuide {
     TextAt(g,t,tx,12,w,32,13,on?cyan:muted,true,true);HitBox(new RectangleF(tx,12,w,32),()=>SetTab(tt));tx+=w+5;}
    bool active=running!=""&&settings.Selected==running;
    Rect(g,active?green:gold,634,24,8,8,4);TextAt(g,active?"GAME RUNNING":settings.AutoFollow?(running!=""?"NEXT LAUNCH":"AUTO FOLLOW"):"PINNED GAME",648,13,122,31,11,active?green:gold,true);HitBox(new RectangleF(634,12,137,32),ToggleAutoFollow);
-   // A wide, game-specific header image adds art without taking space away from the panels.
-   if(tab=="Overview"&&SceneImage!=null){
-    ArtworkPocket(g,SceneImage,772,3,492,49,0.17f,false);
-    using(var shade=new LinearGradientBrush(new RectangleF(772,3,492,49),Color.FromArgb(218,bg),Color.FromArgb(35,bg),0f)){
-     shade.InterpolationColors=new ColorBlend(){Positions=new[]{0f,0.12f,0.63f,1f},Colors=new[]{Color.FromArgb(228,bg),Color.FromArgb(209,bg),Color.FromArgb(185,bg),Color.FromArgb(35,bg)}};
-     g.FillRectangle(shade,772,3,492,49);
-    }
+   Artwork headerArt=CurrentArt;Bitmap featured=headerArt==null?null:ArtworkScene.SceneImage(headerArt.Hero,headerArt.Cover);
+   if(tab=="Overview"&&featured!=null){
+    RectangleF art=OverviewTitleArt.Art,title=OverviewTitleArt.Title;
+    // A subdued matching crop fills the edges when the full image is portrait
+    // or unusually wide; the complete actual art remains bright in the center.
+    ArtworkPocket(g,featured,art.X,art.Y,art.Width,art.Height,0.57f,false);
+    GraphicsState saved=g.Save();
+    try{using(GraphicsPath path=Round(art.X,art.Y,art.Width,art.Height,6)){
+     g.SetClip(path,CombineMode.Intersect);g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+     OverviewTitleArt.Draw(g,featured,art,settings.VividLevel);
+    }}finally{g.Restore(saved);}
+    HairlineOutline(g,Mix(border,cyan,0.28f),art,6);
+    TextAt(g,NameFor(settings.Selected),title.X,title.Y,title.Width,title.Height,17,white,true,false,true);
+   }else{
+    bool hasCover=headerArt!=null&&headerArt.Cover!=null;if(hasCover)PaintArt(g,headerArt.Cover,773,6,28,42,false);
+    TextAt(g,NameFor(settings.Selected),hasCover?807:776,9,hasCover?303:334,37,19,white,true);
    }
-   Artwork headerArt=CurrentArt;bool hasCover=headerArt!=null&&headerArt.Cover!=null;if(hasCover)PaintArt(g,headerArt.Cover,773,6,28,42,false);TextAt(g,NameFor(settings.Selected),hasCover?807:776,9,hasCover?303:334,37,19,white,true);
    DrawButton(g,full?"Window":"Fullscreen",1115,12,95,32,ToggleFull);DrawButton(g,"×",1220,12,43,32,Close);
    Line(g,border,16,54,1264,54);
    if(tab=="Overview")PaintOverview(g);else if(tab=="Library")PaintLibrary(g);else if(tab=="Achievements")PaintAchievements(g);else if(tab=="Intel")PaintIntel(g);else if(tab=="Themes")PaintThemes(g);else PaintSettings(g);
@@ -3598,7 +3639,7 @@ namespace AeroGuide {
    float position=trackX+trackWidth*settings.PanelTransparency/PanelAppearance.MaxTransparency;
    if(position>trackX)Rect(g,cyan,trackX,213,position-trackX,5,2);
    Rect(g,white,position-5,208,10,15,4);
-   for(int i=0;i<=4;i++){int value=i*10;float center=trackX+trackWidth*i/4;float left=Math.Max(trackX-9,center-22),right=Math.Min(trackX+trackWidth+9,center+22);HitBox(new RectangleF(left,201,right-left,29),()=>ChangePanelTransparency(value));}
+   for(int i=0;i<=4;i++){int value=i*PanelAppearance.MaxTransparency/4;float center=trackX+trackWidth*i/4;float left=Math.Max(trackX-9,center-22),right=Math.Min(trackX+trackWidth+9,center+22);HitBox(new RectangleF(left,201,right-left,29),()=>ChangePanelTransparency(value));}
    TextAt(g,settings.PanelTransparency+"%",1160,201,43,29,13,white,true,true);
    DrawButton(g,"+",1215,201,34,29,()=>ChangePanelTransparency(settings.PanelTransparency+5));
    Color chosen=ThemePalette.Choice(settings.ThemeColor);

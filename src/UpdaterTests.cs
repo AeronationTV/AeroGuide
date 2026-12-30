@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.8"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.9"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -295,6 +295,19 @@ namespace AeroGuide {
     Expect(nonBlack,"confetti renders visible animated particles on a real Windows bitmap");
    }
   }
+  static void CheckOverviewTitleArt(){
+   RectangleF art=OverviewTitleArt.Art,title=OverviewTitleArt.Title;
+   Expect(art.Width>=120&&art.Height==46&&art.Right<title.Left&&title.Right<=1110&&art.Left>=772&&art.Bottom<54&&title.Bottom<54,"expanded Overview artwork sits beside title without touching navigation or window controls");
+   RectangleF wide=OverviewTitleArt.Fit(1920,620,art),portrait=OverviewTitleArt.Fit(600,900,art);
+   Expect(art.Contains(wide)&&art.Contains(portrait)&&Math.Abs(wide.Width/wide.Height-1920f/620)<0.001f&&Math.Abs(portrait.Width/portrait.Height-600f/900)<0.001f,"Overview title art fits full hero and portrait without distortion or cropping");
+   using(Bitmap hero=new Bitmap(264,92))using(Bitmap cover=new Bitmap(60,90))using(Bitmap target=new Bitmap(264,92)){
+    using(Graphics g=Graphics.FromImage(hero)){g.Clear(Color.Blue);g.FillRectangle(Brushes.Red,0,0,42,92);g.FillRectangle(Brushes.Green,222,0,42,92);}
+    Expect(ArtworkScene.SceneImage(hero,cover)==hero&&ArtworkScene.SceneImage(null,cover)==cover,"Overview header prefers existing landscape hero with original cover fallback");
+    using(Graphics g=Graphics.FromImage(target)){g.Clear(Color.Black);OverviewTitleArt.Draw(g,hero,new RectangleF(0,0,264,92),0);}
+    Expect(target.GetPixel(10,46).R>200&&target.GetPixel(130,46).B>200&&target.GetPixel(254,46).G>90,"both sides and center of game artwork visible at native EDGE header resolution");
+   }
+   Expect(OverviewCaseShelf.Stage==new RectangleF(882,96,368,137)&&OverviewCaseShelf.Clip==new RectangleF(915,97,302,136)&&OverviewCaseShelf.Arc==new RectangleF(914,194,306,47)&&OverviewCaseShelf.Dim==0.36f,"Overview game cases retain original shelf bounds, clipping, perspective rail and artwork shading");
+  }
   static void CheckLaunchRefresh(){
    var launch=new GameLaunchState();
    Expect(launch.ObserveRegistry("42",true,0)&&launch.ActiveId=="42","Steam registry launch immediately activates known title");
@@ -324,14 +337,22 @@ namespace AeroGuide {
   static void CheckPanelTransparency(){
    var legacy=Store.Json().Deserialize<Settings>("{\"Topmost\":true}");
    Expect(legacy.PanelTransparency==19&&PanelAppearance.Alpha(19)==207,"legacy panel transparency matches prior appearance");
-   Expect(PanelAppearance.Alpha(-100)==255&&PanelAppearance.Alpha(100)==153&&PanelAppearance.Alpha(0)==255&&PanelAppearance.Alpha(40)==153,"transparency settings clamp to solid through 40 percent");
-   legacy.PanelTransparency=35;
+   Expect(PanelAppearance.Alpha(-100)==255&&PanelAppearance.Alpha(150)==0&&PanelAppearance.Alpha(100)==0&&PanelAppearance.Alpha(0)==255&&PanelAppearance.Alpha(40)==153,"panel transparency clamps to solid through fully transparent 100 percent");
+   legacy.PanelTransparency=100;
    var saved=Store.Json().Deserialize<Settings>(Store.Json().Serialize(legacy));
-   Expect(saved.PanelTransparency==35,"panel transparency persists in theme settings");
+   Expect(saved.PanelTransparency==100,"full transparency persists in theme settings");
    Color art=Color.FromArgb(150,135,120),surface=Color.FromArgb(19,29,41);
    Color solid=ArtworkScene.Mix(art,surface,PanelAppearance.Alpha(0)/255f),clear=ArtworkScene.Mix(art,surface,PanelAppearance.Alpha(40)/255f);
    Expect(clear.R>solid.R+40&&clear.G>solid.G+30,"increased transparency reveals real background art");
    Expect(Contrast(PanelAppearance.Muted(40),clear)>=4.5,"muted text brightens against the more transparent panel");
+   Expect(PanelAppearance.Muted(100).R>PanelAppearance.Muted(40).R&&PanelAppearance.ShadowAlpha(100)>200&&PanelAppearance.ShadowAlpha(19)==0,"full transparency retains bright foreground labels with protective dark text halo");
+   using(Bitmap sample=new Bitmap(60,30)){
+    using(Graphics g=Graphics.FromImage(sample)){
+     g.Clear(art);
+     using(SolidBrush fill=new SolidBrush(Color.FromArgb(PanelAppearance.Alpha(100),surface)))g.FillRectangle(fill,0,0,60,30);
+    }
+    Expect(sample.GetPixel(24,15).ToArgb()==art.ToArgb(),"100 percent transparent panel fill leaves the underlying artwork pixel unchanged");
+   }
   }
   static void CheckThemes(){
    var legacy=Store.Json().Deserialize<Settings>("{\"Topmost\":true}");
@@ -666,24 +687,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.9/AeroGuide_v5.5.9_Windows_x64.msi";
-   Version current=new Version("5.5.8");
-   var release=ReleaseUpdater.Parse(Fixture("v5.5.9",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.5.9"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.5.8",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.10/AeroGuide_v5.5.10_Windows_x64.msi";
+   Version current=new Version("5.5.9");
+   var release=ReleaseUpdater.Parse(Fixture("v5.5.10",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.5.10"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.5.9",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.5.9",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.5.9",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.5.9","",url),"missing digest rejected");
-   Reject(Fixture("v5.5.9",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.5.9",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.5.9",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.5.9",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.5.9",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.5.9",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.5.9",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.5.10",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.5.10",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.5.10","",url),"missing digest rejected");
+   Reject(Fixture("v5.5.10",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.5.10",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.5.10",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.5.10",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.5.10",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.5.10",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.5.10",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.5.9",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.5.10",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");
@@ -695,6 +716,7 @@ namespace AeroGuide {
    CheckThemes();
    CheckLaunchRefresh();
    CheckPanelTransparency();
+   CheckOverviewTitleArt();
    CheckVividAndCelebration();
    CheckStartupLogo();
    CheckAchievementCelebrations();

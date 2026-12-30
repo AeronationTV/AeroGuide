@@ -1,4 +1,4 @@
-# AeroGuide v5.5.8 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.5.9 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
@@ -6,11 +6,17 @@
 
 AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed for the 2560 × 720 EDGE display.
 
+## Larger game-title artwork and full panel transparency (v5.5.9)
+
+The Overview header displays a 264 × 92 native-pixel artwork tile immediately beside the selected game title. It prefers the actual landscape game artwork with cover fallback, fits the complete image without stretching or cropping, and uses a subdued matching background for any unused space. Long game titles wrap beside it. The original v5.5.7 Overview carousel stage, shade, case clipping, scrolling, opening discs and shimmer are restored; the Library cases and embedded browser are unchanged.
+
+Themes → Panel transparency now supports the full 0–100% range. At 100% the dashboard panel fill is completely transparent, leaving the underlying game artwork visible. Foreground buttons, text, borders and native web content remain; labels brighten and gain a dark glyph halo at higher transparency. Tap the track at 0, 25, 50, 75 or 100%, or use the plus/minus controls for 5% steps. The default remains 19% and the preference persists. Automatic launch following from v5.5.8 is retained.
+
 ## Automatic game launch refresh and panel transparency (v5.5.8)
 
 AeroGuide observes Steam’s running App ID every 250 ms, with a read-only installed-game process scan fallback. A newly detected game refreshes the selected title, local and cloud achievement requests, artwork, Intel, Overview case focus and automatic YouTube guide search. Older scans cannot replace a newer launch. Manual library browsing no longer silently turns auto-follow off or gets overwritten by unchanged launch signals. A one-time settings migration enables auto-follow; subsequently disabling it explicitly is respected. Library case browsing keeps its independent focus. Detection ultimately depends on Steam’s local signals and known games; cloud achievement data and remote artwork may still take time to arrive.
 
-Themes → Panel transparency allows 0–40% transparency with touch/controller plus/minus steps, track presets, a live artwork-backed panel preview and saved preference. Default is 19%, matching the previous artwork panel appearance. Native YouTube and Steam Store content are unaffected. The Overview upper-right title bar and case shelf reveal substantially more existing game art without reducing the browser area.
+Themes → Panel transparency allows 0–40% transparency with touch/controller plus/minus steps, track presets, a live artwork-backed panel preview and saved preference. Default is 19%, matching the previous artwork panel appearance. Native YouTube and Steam Store content are unaffected. The enlarged title artwork is now independent of the case shelf and transparency extends to 100% in v5.5.9.
 
 ## Compact YouTube toolbar (v5.5.7)
 
