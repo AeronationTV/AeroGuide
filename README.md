@@ -1,10 +1,14 @@
-# AeroGuide v5.5.1 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.5.2 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
 **[Download the latest Windows package](https://github.com/AeronationTV/AeroGuide/releases/latest)** · [View release history](https://github.com/AeronationTV/AeroGuide/releases)
 
 AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed for the 2560 × 720 EDGE display.
+
+## The Mulligans startup ident (v5.5.2)
+
+A short, original animated tropical island ident credits **Created by The Mulligans** at startup. A palm gently sways over a golden sandbank while water ripples drift. The 2.8-second animation is resolution-independent, runs locally, and can be skipped with touch, mouse, keyboard or controller, or disabled independently in Themes. After a successful interactive update, the existing animated confetti follows the ident; normal startup goes straight to the dashboard afterward.
 
 ## Vivid color and update celebration (v5.5.1)
 

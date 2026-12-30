@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.1"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.2"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -50,6 +50,47 @@ namespace AeroGuide {
      }
      Expect(passes,"navigation and footer retain readable contrast");
     }
+   }
+  }
+  static void CheckStartupLogo(){
+   Settings legacy=Store.Json().Deserialize<Settings>("{}");
+   Expect(legacy.StartupLogoEnabled,"existing profiles enable the new startup ident by default");
+   legacy.StartupLogoEnabled=false;
+   Expect(!Store.Json().Deserialize<Settings>(Store.Json().Serialize(legacy)).StartupLogoEnabled,"startup logo preference persists");
+   Expect(MulligansLogo.Credit=="Created by"&&MulligansLogo.Name=="The Mulligans"&&MulligansLogo.Duration==2.8,"requested creator credit and short startup duration");
+   var normal=new StartupSequence(true,false,false);
+   Expect(normal.Phase==StartupPhase.Logo&&normal.Duration==MulligansLogo.Duration,"normal startup begins with the island animation");
+   normal.Advance();Expect(normal.Phase==StartupPhase.None,"normal startup proceeds directly to the dashboard");
+   var upgrade=new StartupSequence(true,true,true);
+   Expect(upgrade.Phase==StartupPhase.Logo&&upgrade.Updated,"successful update begins with the startup ident");
+   upgrade.Advance();Expect(upgrade.Phase==StartupPhase.Confetti&&upgrade.Duration==UpdateCelebration.Duration&&upgrade.Updated,"existing update confetti follows the startup logo");
+   upgrade.Advance();Expect(upgrade.Phase==StartupPhase.None,"both startup animations finish without looping");
+   Expect(new StartupSequence(false,true,true).Phase==StartupPhase.Confetti&&new StartupSequence(false,false,false).Phase==StartupPhase.None,"independent opt-outs preserve update confetti or skip both");
+   PointF a=MulligansLogo.PalmTip(0.2),b=MulligansLogo.PalmTip(1.3);
+   Expect(Math.Abs(a.X-b.X)>3,"palm canopy actually sways during startup");
+   using(Bitmap frameA=new Bitmap(1280,360))using(Bitmap frameB=new Bitmap(1280,360)){
+    using(Graphics g=Graphics.FromImage(frameA))MulligansLogo.Paint(g,0.2);
+    using(Graphics g=Graphics.FromImage(frameB))MulligansLogo.Paint(g,1.3);
+    int leaf=0,sand=0,motion=0,credit=0;bool staticText=true;
+    for(int y=30;y<213;y++)for(int x=520;x<760;x++){
+     Color c=frameA.GetPixel(x,y),other=frameB.GetPixel(x,y);
+     if(c.G>105&&c.G>c.R+25&&c.G>c.B+14)leaf++;
+     if(y>170&&c.R>160&&c.G>105&&c.B<165&&c.R>c.G+15)sand++;
+     if(c.ToArgb()!=other.ToArgb())motion++;
+    }
+    for(int y=215;y<289;y++)for(int x=400;x<880;x++){
+     Color c=frameA.GetPixel(x,y);
+     if(c.R>150&&c.G>150&&c.B>150)credit++;
+     if(c.ToArgb()!=frameB.GetPixel(x,y).ToArgb())staticText=false;
+    }
+    Expect(leaf>1000&&sand>500&&motion>1000,"real Windows bitmap contains palm, tiny gold island and animated geometry");
+    Expect(credit>1300&&staticText,"bright creator credit stays legible and static while island animates");
+    Expect(frameA.GetPixel(20,20).ToArgb()==frameB.GetPixel(20,20).ToArgb(),"startup avoids whole-screen flashes");
+   }
+   using(Bitmap edge=new Bitmap(2560,720)){
+    using(Graphics g=Graphics.FromImage(edge)){g.ScaleTransform(2,2);MulligansLogo.Paint(g,2.0);}
+    Color pixel=edge.GetPixel(1280,370);
+    Expect(pixel.R>100&&edge.Width==2560&&edge.Height==720,"resolution-independent island mark renders at native EDGE size");
    }
   }
   static void CheckVividAndCelebration(){
@@ -348,24 +389,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.2/AeroGuide_v5.5.2_Windows_x64.msi";
-   Version current=new Version("5.5.1");
-   var release=ReleaseUpdater.Parse(Fixture("v5.5.2",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.5.2"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.5.1",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.3/AeroGuide_v5.5.3_Windows_x64.msi";
+   Version current=new Version("5.5.2");
+   var release=ReleaseUpdater.Parse(Fixture("v5.5.3",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.5.3"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.5.2",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.5.2",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.5.2",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.5.2","",url),"missing digest rejected");
-   Reject(Fixture("v5.5.2",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.5.2",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.5.2",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.5.2",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.5.2",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.5.2",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.5.2",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.5.3",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.5.3",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.5.3","",url),"missing digest rejected");
+   Reject(Fixture("v5.5.3",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.5.3",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.5.3",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.5.3",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.5.3",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.5.3",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.5.3",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.5.2",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.5.3",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");
@@ -375,6 +416,7 @@ namespace AeroGuide {
    CheckWheelStability();
    CheckThemes();
    CheckVividAndCelebration();
+   CheckStartupLogo();
    CheckController();
    CheckOwnedCatalog();
    CheckCompactPanels();
