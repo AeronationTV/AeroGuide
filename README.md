@@ -1,10 +1,14 @@
-# AeroGuide v5.5.6 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.5.7 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
 **[Download the latest Windows package](https://github.com/AeronationTV/AeroGuide/releases/latest)** · [View release history](https://github.com/AeronationTV/AeroGuide/releases)
 
 AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed for the 2560 × 720 EDGE display.
+
+## Compact YouTube toolbar (v5.5.7)
+
+The YouTube guide toolbar now uses one 22-design-pixel row with thin borders and seven distinct touch controls. The native XENEON EDGE browser gains 38 vertical pixels, from 880 × 438 to 880 × 476 in Overview and from 1712 × 438 to 1712 × 476 in expanded mode (8.7% more browser area). Auto lookup, game guide search, custom search, back, reload, external browser, and expand/shrink remain accessible with at least 44-pixel native touch targets. The browser's existing page, session, zoom and playback are preserved.
 
 ## Near-real-time local achievement detection (v5.5.6)
 

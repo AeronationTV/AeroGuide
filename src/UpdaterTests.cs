@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.6"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.7"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -505,8 +505,28 @@ namespace AeroGuide {
    Expect(all.Width==1272&&all.Height==266,"full-width panels reclaim unused outer padding");
    foreach(float deviceScale in new[]{0.75f,1f,1.25f,2f,3f})Expect(Math.Abs(CompactPanelLayout.Hairline(deviceScale)*deviceScale-1f)<0.001f,"one-device-pixel panel outline at scale "+deviceScale);
    RectangleF browser=CompactPanelLayout.GuideBrowser(false),wide=CompactPanelLayout.GuideBrowser(true);
-   Expect(middle.Contains(browser)&&browser.Top==102&&browser.Bottom==321&&browser.Width==440&&browser.Height==219&&browser.Width*browser.Height>420*199,"YouTube pane expands without overlapping its toolbar or neighbor panels");
-   Expect(CompactPanelLayout.Frame(420,64,844,250).Contains(wide)&&wide.Width==856&&wide.Height==219,"expanded YouTube pane also uses the reclaimed space");
+   Expect(middle.Contains(browser)&&browser.Top==83&&browser.Bottom==321&&browser.Width==440&&browser.Height==238,"compact YouTube toolbar gains 38 native vertical pixels for video");
+   Expect(CompactPanelLayout.Frame(420,64,844,250).Contains(wide)&&wide.Width==856&&wide.Height==238,"expanded YouTube pane gains the same extra screen space");
+   Expect(browser.Width*browser.Height>1.08f*440*219&&wide.Width*wide.Height>1.08f*856*219,"both YouTube modes gain more than eight percent browser area");
+   foreach(bool expanded in new[]{false,true}){
+    RectangleF frame=CompactPanelLayout.GuideFrame(expanded),view=CompactPanelLayout.GuideBrowser(expanded),mark=CompactPanelLayout.GuideMark(expanded),title=CompactPanelLayout.GuideTitle(expanded);
+    var controls=CompactPanelLayout.GuideButtons(expanded);
+    bool separated=controls.Length==7&&frame.Contains(mark)&&!mark.IntersectsWith(view);
+    for(int i=0;i<controls.Length;i++){
+     RectangleF button=controls[i];
+     separated=separated&&frame.Contains(button)&&button.Height*2>=44&&button.Width*2>=44&&button.Bottom<view.Top&&!button.IntersectsWith(mark)&&!button.IntersectsWith(title);
+     for(int j=i+1;j<controls.Length;j++)separated=separated&&!button.IntersectsWith(controls[j]);
+    }
+    Expect(separated,"all seven compact YouTube controls remain distinct 44px minimum native touch targets");
+    if(expanded)Expect(frame.Contains(title)&&title.Bottom<view.Top&&!title.IntersectsWith(mark),"expanded YouTube label stays in the compact toolbar");
+    Rectangle native=CompactPanelLayout.GuideBrowserBounds(new Size(2560,720),expanded);
+    Expect(native==new Rectangle(836,166,expanded?1712:880,476),"actual native WebView2 child is enlarged in both layouts");
+    foreach(Size sz in new[]{new Size(1280,360),new Size(1920,1080),new Size(1280,420),new Size(800,450)}){
+     Rectangle scaled=CompactPanelLayout.GuideBrowserBounds(sz,expanded);
+     float scale=Math.Min(sz.Width/1280f,sz.Height/360f),oy=(sz.Height-360*scale)/2f;
+     Expect(new Rectangle(Point.Empty,sz).Contains(scaled)&&controls.All(b=>Math.Round(oy+b.Bottom*scale)<=scaled.Top),"compact YouTube toolbar remains clear of the real web browser at "+sz.Width+" x "+sz.Height);
+    }
+   }
    Expect(all.Contains(LibraryCaseLayout.Stage)&&all.Contains(LibraryCaseLayout.Details)&&LibraryCaseLayout.Repaint.Contains(LibraryCaseLayout.Stage)&&LibraryCaseLayout.Repaint.Contains(LibraryCaseLayout.Details)&&!LibraryCaseLayout.Stage.IntersectsWith(LibraryCaseLayout.Details)&&LibraryCaseLayout.Stage.Contains(LibraryCaseLayout.Touch),"library case stage, touch area and details stay separate inside compact panels");
    bool fits=true;
    for(int i=-275;i<=275;i++){
@@ -608,24 +628,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.7/AeroGuide_v5.5.7_Windows_x64.msi";
-   Version current=new Version("5.5.6");
-   var release=ReleaseUpdater.Parse(Fixture("v5.5.7",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.5.7"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.5.6",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.8/AeroGuide_v5.5.8_Windows_x64.msi";
+   Version current=new Version("5.5.7");
+   var release=ReleaseUpdater.Parse(Fixture("v5.5.8",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.5.8"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.5.7",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.5.7",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.5.7",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.5.7","",url),"missing digest rejected");
-   Reject(Fixture("v5.5.7",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.5.7",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.5.7",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.5.7",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.5.7",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.5.7",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.5.7",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.5.8",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.5.8",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.5.8","",url),"missing digest rejected");
+   Reject(Fixture("v5.5.8",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.5.8",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.5.8",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.5.8",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.5.8",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.5.8",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.5.8",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.5.7",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.5.8",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");

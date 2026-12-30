@@ -40,7 +40,7 @@ namespace AeroGuide {
  }
  // Trusted update channel: no API key, cookies, arbitrary mirrors or user-supplied URLs.
  static class ReleaseUpdater {
-  public const string Current="5.5.6";
+  public const string Current="5.5.7";
   public const string Repository="AeronationTV/AeroGuide";
   public const string ReleasesPage="https://github.com/"+Repository+"/releases";
   const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
@@ -1058,9 +1058,29 @@ namespace AeroGuide {
    return RectangleF.FromLTRB(left,y-7,right,y+height+9);
   }
   internal static float Hairline(float scale){return 1f/Math.Max(0.001f,scale);}
+  // One shallow toolbar, 44 physical pixels high on the native EDGE.
+  // Both the painted controls and native WebView2 child use these bounds.
+  internal const float GuideButtonHeight=22f;
+  internal static RectangleF GuideFrame(bool expanded){return Frame(420,64,expanded?844:436,250);}
+  internal static RectangleF GuideMark(bool expanded){RectangleF p=GuideFrame(expanded);return new RectangleF(p.Left+7,p.Top+5.5f,18,15);}
+  internal static RectangleF GuideTitle(bool expanded){RectangleF p=GuideFrame(expanded);return expanded?new RectangleF(p.Left+28,p.Top+2,102,GuideButtonHeight):RectangleF.Empty;}
+  // Auto, game guides, search, back, reload, external, expand/shrink.
+  internal static RectangleF[] GuideButtons(bool expanded){
+   RectangleF p=GuideFrame(expanded);float y=p.Top+2,h=GuideButtonHeight,left=p.Left+28+(expanded?108:0),right=p.Right-5;
+   return new[]{
+    new RectangleF(left,y,62,h),new RectangleF(left+66,y,90,h),new RectangleF(left+160,y,60,h),
+    new RectangleF(right-157,y,27,h),new RectangleF(right-126,y,27,h),new RectangleF(right-95,y,27,h),new RectangleF(right-64,y,64,h)
+   };
+  }
   internal static RectangleF GuideBrowser(bool expanded){
-   RectangleF r=Frame(420,64,expanded?844:436,250);
-   return RectangleF.FromLTRB(r.Left+2,102,r.Right-2,r.Bottom-2);
+   RectangleF r=GuideFrame(expanded);
+   return RectangleF.FromLTRB(r.Left+2,r.Top+2+GuideButtonHeight+2,r.Right-2,r.Bottom-2);
+  }
+  internal static Rectangle GuideBrowserBounds(Size size,bool expanded){
+   float scale=Math.Min(size.Width/1280f,size.Height/360f);if(scale<=0)return Rectangle.Empty;
+   float ox=(size.Width-1280*scale)/2f,oy=(size.Height-360*scale)/2f;
+   RectangleF r=GuideBrowser(expanded);
+   return Rectangle.FromLTRB((int)Math.Round(ox+r.Left*scale),(int)Math.Round(oy+r.Top*scale),(int)Math.Round(ox+r.Right*scale),(int)Math.Round(oy+r.Bottom*scale));
   }
  }
  // The wheel owns its images independently of the dashboard artwork cache.
@@ -2223,10 +2243,7 @@ namespace AeroGuide {
    if(guideView==null||guideView.IsDisposed)return;
    bool visible=guideReady&&tab=="Overview"&&!StartupOverlay;
    if(!visible){if(guideView.Visible)guideView.Hide();return;}
-   float s=Math.Min(ClientSize.Width/1280f,ClientSize.Height/360f);if(s<=0)return;
-   float lx=(ClientSize.Width-1280*s)/2f,ly=(ClientSize.Height-360*s)/2f;
-   RectangleF browser=CompactPanelLayout.GuideBrowser(guideExpanded);
-   Rectangle r=Rectangle.FromLTRB((int)Math.Round(lx+browser.Left*s),(int)Math.Round(ly+browser.Top*s),(int)Math.Round(lx+browser.Right*s),(int)Math.Round(ly+browser.Bottom*s));
+   Rectangle r=CompactPanelLayout.GuideBrowserBounds(ClientSize,guideExpanded);if(r.IsEmpty)return;
    if(guideView.Bounds!=r)guideView.Bounds=r;
    if(!guideView.Visible){guideView.Show();guideView.BringToFront();}
   }
@@ -2305,20 +2322,28 @@ namespace AeroGuide {
   void GuideBack(){if(guideReady&&guideCore!=null&&GetBool(guideCore,"CanGoBack"))CallMember(guideCore,"GoBack");}
   void GuideReload(){if(guideReady&&guideCore!=null)CallMember(guideCore,"Reload");else EnableGuide(true);}
   void GuideExternal(){Open(AllowedGuideUri(guideUrl)?guideUrl:GuideSearchUrl(GameGuideQuery()));}
+  void DrawGuideButton(Graphics g,string label,RectangleF r,Action action,bool primary=false,bool icon=false){
+   Rect(g,primary?Mix(panel,cyan,0.15f):ColorTranslator.FromHtml("#1B2A37"),r.X,r.Y,r.Width,r.Height,4);
+   HairlineOutline(g,primary?cyan:border,r,4);
+   TextAt(g,label,r.X+2,r.Y,r.Width-4,r.Height,icon?15:11.5f,primary?cyan:white,true,true);
+   HitBox(r,action);
+  }
   void PaintGuide(Graphics g){
    float x=420,w=guideExpanded?844:436;Panel(g,x,64,w,250);
-   // Toolbar stays in the app, even while video is playing.
-   Rect(g,Color.FromArgb(224,41,53),x+11,76,20,15,4);
-   using(SolidBrush b=new SolidBrush(Color.White))g.FillPolygon(b,new PointF[]{new PointF(x+19,79),new PointF(x+19,88),new PointF(x+26,83.5f)});
-   if(guideExpanded)TextAt(g,"YouTube guides",x+37,70,175,28,13,white,true);
-   DrawButton(g,settings.AutoGuide?"Auto ✓":"Auto off",guideExpanded?x+219:x+38,70,guideExpanded?78:56,30,ToggleAutoGuide,settings.AutoGuide);
-   float right=x+w-10;
-   DrawButton(g,guideExpanded?"Shrink":"Expand",right-65,70,65,30,ToggleGuideSize);
-   DrawButton(g,"↗",right-101,70,30,30,GuideExternal);
-   DrawButton(g,"↻",right-137,70,30,30,GuideReload);
-   DrawButton(g,"‹",right-173,70,30,30,GuideBack);
-   DrawButton(g,"Search",right-235,70,56,30,GuideSearch);
-   DrawButton(g,"Game guides",right-327,70,86,30,()=>GuideNavigate(GuideSearchUrl(GameGuideQuery())),true);
+   // Compact 22-unit toolbar remains available while watching a video.
+   RectangleF mark=CompactPanelLayout.GuideMark(guideExpanded);
+   Rect(g,Color.FromArgb(224,41,53),mark.X,mark.Y,mark.Width,mark.Height,4);
+   using(SolidBrush b=new SolidBrush(Color.White))g.FillPolygon(b,new[]{new PointF(mark.X+7,mark.Y+3),new PointF(mark.X+7,mark.Bottom-3),new PointF(mark.X+13,mark.Y+mark.Height/2)});
+   RectangleF titleArea=CompactPanelLayout.GuideTitle(guideExpanded);
+   if(!titleArea.IsEmpty)TextAt(g,"YouTube guides",titleArea.X,titleArea.Y,titleArea.Width,titleArea.Height,12,white,true);
+   RectangleF[] buttons=CompactPanelLayout.GuideButtons(guideExpanded);
+   DrawGuideButton(g,settings.AutoGuide?"Auto ✓":"Auto off",buttons[0],ToggleAutoGuide,settings.AutoGuide);
+   DrawGuideButton(g,"Game guides",buttons[1],()=>GuideNavigate(GuideSearchUrl(GameGuideQuery())),true);
+   DrawGuideButton(g,"Search",buttons[2],GuideSearch);
+   DrawGuideButton(g,"‹",buttons[3],GuideBack,false,true);
+   DrawGuideButton(g,"↻",buttons[4],GuideReload,false,true);
+   DrawGuideButton(g,"↗",buttons[5],GuideExternal,false,true);
+   DrawGuideButton(g,guideExpanded?"Shrink":"Expand",buttons[6],ToggleGuideSize);
    if(guideReady)return;
    RectangleF browser=CompactPanelLayout.GuideBrowser(guideExpanded);
    Rect(g,Color.FromArgb(15,19,25),browser.X,browser.Y,browser.Width,browser.Height,4);
