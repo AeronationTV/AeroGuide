@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.4.4"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.4.5"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -85,6 +85,25 @@ namespace AeroGuide {
    Expect(!SteamStoreNavigation.Allowed("https://login.steampowered.com/")&&!SteamStoreNavigation.Allowed("https://store.steampowered.com/login/")&&!SteamStoreNavigation.Allowed("https://store.steampowered.com/%63heckout/")&&!SteamStoreNavigation.Allowed("https://store.steampowered.com/cart/"),"account and checkout navigation stays in regular browser");
    Expect(!SteamStoreNavigation.Allowed("steam://store/620")&&!SteamStoreNavigation.Allowed("file:///C:/Users/test")&&!SteamStoreNavigation.Allowed("https://user@store.steampowered.com/"),"external protocols and userinfo blocked in Store");
   }
+  static void CheckStoreViewport(){
+   Rectangle native=StoreViewport.BrowserBounds(new Size(2560,720));
+   Expect(native==new Rectangle(0,64,2560,656),"focused Store fills 2560 x 656 on XENEON EDGE, with only a 64px toolbar");
+   Expect((long)native.Width*native.Height>1.85*2438*364,"Store browser gains over 85 percent area compared with old dashboard panel");
+   RectangleF[] buttons=new[]{StoreViewport.ReturnButton}.Concat(StoreViewport.Tools).ToArray();
+   bool distinct=true;
+   for(int i=0;i<buttons.Length;i++)for(int j=i+1;j<buttons.Length;j++)if(buttons[i].IntersectsWith(buttons[j]))distinct=false;
+   Expect(distinct,"Return to Library and compact browser controls have distinct touch targets");
+   foreach(Size size in new[]{new Size(2560,720),new Size(1280,420),new Size(1920,1080),new Size(3440,1440),new Size(1600,300),new Size(800,450)}){
+    Rectangle view=StoreViewport.BrowserBounds(size);float scale=StoreViewport.Scale(size);
+    bool toolbarFits=buttons.All(b=>b.Left>=0&&b.Top>=0&&b.Right*scale<=size.Width&&b.Bottom*scale<=view.Top);
+    Expect(view.X==0&&view.Right==size.Width&&view.Bottom==size.Height&&view.Y>0&&view.Height>0&&toolbarFits,"full-width Store and unobstructed return control at "+size.Width+" x "+size.Height);
+   }
+   Expect(StoreViewport.ReturnButton.Height*StoreViewport.Scale(new Size(2560,720))>=44,"Return to Library native touch target is at least 44px tall");
+   Expect(StoreViewport.BrowserBounds(Size.Empty).IsEmpty&&StoreViewport.BrowserBounds(new Size(2560,1)).IsEmpty,"zero and one-pixel viewports do not expose a browser");
+   Expect(StoreViewport.FadeOpacity(0,true)==0&&StoreViewport.FadeOpacity(StoreViewport.FadeMilliseconds,true)==1&&StoreViewport.FadeOpacity(0,false)==1&&StoreViewport.FadeOpacity(StoreViewport.FadeMilliseconds,false)==0,"dashboard fades away on Store entry and back in on return");
+   float last=0;
+   for(int ms=0;ms<=StoreViewport.FadeMilliseconds;ms+=8){float current=StoreViewport.FadeOpacity(ms,true);Expect(current>=last&&Math.Abs(current+StoreViewport.FadeOpacity(ms,false)-1)<0.001,"bounded complementary Store fade at "+ms+" ms");last=current;}
+  }
   static void CheckWidgetsShortcut(){
    Settings settings=new Settings();
    Expect(settings.WidgetShortcut==EdgeWidgetShortcut.Default&&!settings.WidgetShortcutConfirmed,"iCUE shortcut requires explicit first-use confirmation");
@@ -154,30 +173,31 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.4.5/AeroGuide_v5.4.5_Windows_x64.msi";
-   Version current=new Version("5.4.4");
-   var release=ReleaseUpdater.Parse(Fixture("v5.4.5",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.4.5"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.4.4",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.4.6/AeroGuide_v5.4.6_Windows_x64.msi";
+   Version current=new Version("5.4.5");
+   var release=ReleaseUpdater.Parse(Fixture("v5.4.6",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.4.6"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.4.5",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.4.5",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.4.5",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.4.5","",url),"missing digest rejected");
-   Reject(Fixture("v5.4.5",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.4.5",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.4.5",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.4.5",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.4.5",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.4.5",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.4.5",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.4.6",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.4.6",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.4.6","",url),"missing digest rejected");
+   Reject(Fixture("v5.4.6",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.4.6",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.4.6",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.4.6",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.4.6",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.4.6",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.4.6",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.4.5",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.4.6",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://user@github.com/test")),"userinfo in redirect rejected");
    CheckArtwork();
    CheckLibrary();
+   CheckStoreViewport();
    CheckWidgetsShortcut();
    return 0;
   }
