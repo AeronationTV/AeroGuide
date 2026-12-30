@@ -2,16 +2,31 @@ name: Build and publish AeroGuide
 on:
   push:
     branches: [main]
-    paths: ['version.txt', '.github/workflows/release.yml', 'src/Build-Installer.ps1', 'src/UpdaterTests.cs', 'src/AeroGuide.cs', 'src/SteamLocalAchievements.cs', 'src/Build-Release.ps1', 'installer/**']
+    paths: ['version.txt', '.github/workflows/release.yml', 'src/AeroGuide.cs', 'src/SteamLocalAchievements.cs', 'src/AssemblyInfo.cs', 'src/AeroGuide.manifest', 'src/Build-Installer.ps1', 'src/Build-Release.ps1', 'src/UpdaterTests.cs', 'src/test_artwork_geometry.py', 'src/test_controller_browser.js', 'src/package_release.py', 'installer/**', 'assets/AeroGuide.ico', 'assets/AeroGuide_Logo.png']
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Supported GitHub-hosted Windows runner image'
+        type: choice
+        required: true
+        default: windows-2022
+        options:
+          - windows-2022
+          - windows-2025
+      supersede:
+        description: 'Supersede an older stalled release job (only if not publishing)'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
   group: aeroguide-release
-  cancel-in-progress: false
+  # Normal updates stay serialized. Explicit recovery pushes may replace a stalled older run.
+  cancel-in-progress: ${{ (github.event_name == 'push' && contains(github.event.head_commit.message, '[supersede release]')) || (github.event_name == 'workflow_dispatch' && inputs.supersede) }}
 jobs:
   build-release:
-    runs-on: windows-latest
+    runs-on: ${{ inputs.runner || 'windows-2022' }}
+    timeout-minutes: 30
     if: github.repository == 'AeronationTV/AeroGuide' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
@@ -19,6 +34,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Confirm runner assignment and required build tools
+        shell: pwsh
+        run: |
+          Write-Host "Runner: $env:RUNNER_NAME | $env:RUNNER_OS | $env:RUNNER_ARCH"
+          foreach ($tool in @('dotnet','python','node','gh')) { Get-Command $tool -ErrorAction Stop | Select-Object Name, Source | Format-Table }
+          if (!(Test-Path (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'))) { throw '.NET Framework compiler unavailable on assigned runner' }
+          Write-Host 'Windows runner assigned and build commands available.'
       - name: Verify official SDK and compile Windows application
         shell: pwsh
         run: ./src/Build-Release.ps1
@@ -79,9 +101,10 @@ jobs:
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) { Write-Host "Release already exists; never overwrite released assets."; exit 0 }
           $notes = @"
-          Panel transparency of 80 through 100 percent now automatically removes dashboard and game-detail panel outlines. The thin panel borders return below 80 percent. The Themes live preview reflects the same behavior. Existing game artwork, 3D case geometry, button outlines, achievement celebrations, automatic launch refresh and verified user-approved updates are unchanged.
+          Includes the borderless 80–100% panel transparency update from the previously queued v5.5.10 build. Below 80%, the thin panel outlines return. This new version retries publication on a pinned, supported Windows runner and includes early runner/tool checks. The full compiler, regression tests, MSI install/upgrade/relaunch/uninstall validation, package integrity checks and Defender scan remain required. Existing features and settings are preserved.
 
           If you are already on v5.4.0 or later, use Settings > Check updates > Install. For a one-time transition from an older ZIP build, download and install the MSI; AeroGuide opens on successful interactive completion, or launch from Start if it does not. The ZIP remains available for portable use; selecting install from a portable build installs a separate managed copy. Existing settings remain intact. Older versions are superseded; do not run files flagged by Windows Security. AeroGuide is unsigned and a clean detection result cannot be guaranteed. See BUILD_VERIFICATION.txt for actual scan availability and verification results.
           "@
           gh release create $tag "AeroGuide_v${version}_Windows_x64.msi" "AeroGuide_v${version}_Windows_x64.zip" SHA256SUMS.txt BUILD_VERIFICATION.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AeroGuide $tag" --notes $notes --latest
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
+
