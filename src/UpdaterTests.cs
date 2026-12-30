@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.4.6"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.4.7"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -50,6 +50,43 @@ namespace AeroGuide {
      }
      Expect(passes,"navigation and footer retain readable contrast");
     }
+   }
+  }
+  static void CheckWheelStability(){
+   using(var cache=new WheelArtworkCache(4)){
+    var pinned=new HashSet<string>{"focus","left","right"};string evicted;
+    Bitmap focus=new Bitmap(200,300),left=new Bitmap(200,300),right=new Bitmap(200,300);
+    cache.Offer("focus",focus,pinned,out evicted);cache.Offer("left",left,pinned,out evicted);cache.Offer("right",right,pinned,out evicted);
+    cache.Offer("old",new Bitmap(120,180),pinned,out evicted);
+    for(int i=0;i<100;i++){
+     bool accepted=cache.Offer("offscreen"+i,new Bitmap(120,180),pinned,out evicted);
+     if(!accepted||pinned.Contains(evicted)||cache.Count!=4)throw new Exception("Visible cover evicted");
+    }
+    Expect(Object.ReferenceEquals(cache.Get("focus"),focus)&&Object.ReferenceEquals(cache.Get("left"),left)&&Object.ReferenceEquals(cache.Get("right"),right),"wheel retains visible cover bitmaps across 100 offscreen cache replacements");
+    Expect(!cache.Offer("focus",null,pinned,out evicted)&&Object.ReferenceEquals(cache.Get("focus"),focus),"failed artwork refresh leaves original cover available");
+    Expect(!cache.Offer("focus",new Bitmap(400,200),pinned,out evicted)&&Object.ReferenceEquals(cache.Get("focus"),focus),"wide fallback cannot replace portrait artwork");
+    Expect(!cache.Offer("focus",new Bitmap(100,150),pinned,out evicted)&&!cache.Offer("focus",new Bitmap(200,300),pinned,out evicted)&&Object.ReferenceEquals(cache.Get("focus"),focus),"lower and equal quality artwork cannot cause cover swaps");
+    Bitmap upgraded=new Bitmap(300,450);
+    Expect(cache.Offer("focus",upgraded,pinned,out evicted)&&Object.ReferenceEquals(cache.Get("focus"),upgraded),"higher resolution cover replaces older cover without a missing frame");
+   }
+   using(var cache=new WheelArtworkCache(1)){
+    string unused;var pinned=new HashSet<string>{"keep"};var cover=new Bitmap(80,120);
+    cache.Offer("keep",cover,pinned,out unused);
+    Expect(!cache.Offer("other",new Bitmap(80,120),pinned,out unused)&&Object.ReferenceEquals(cache.Get("keep"),cover),"full pinned cache rejects new offscreen covers instead of dropping visible ones");
+   }
+   using(var shelf=new WheelFrameBuffer()){
+    Size size=new Size(128,64);
+    Expect(shelf.Render(size,g=>g.Clear(Color.DarkCyan)),"first complete wheel frame rendered");
+    Bitmap original=shelf.Frame;
+    Expect(!shelf.Render(size,g=>{g.Clear(Color.Red);throw new System.Runtime.InteropServices.ExternalException("simulated interrupted frame");})&&Object.ReferenceEquals(original,shelf.Frame)&&shelf.Frame.GetPixel(50,30).ToArgb()==Color.DarkCyan.ToArgb(),"interrupted repaint retains last completed wheel frame, not partially cleared artwork");
+    Expect(shelf.Render(size,g=>g.Clear(Color.Green))&&shelf.Frame.GetPixel(50,30).ToArgb()==Color.Green.ToArgb(),"next successful complete wheel frame replaces last frame");
+    bool stable=true;
+    for(int i=0;i<24;i++){
+     int x=i;
+     if(!shelf.Render(size,g=>{g.Clear(Color.DarkCyan);using(var b=new SolidBrush(Color.FromArgb(40,Color.White)))g.FillRectangle(b,x,0,10,64);})||shelf.Frame.GetPixel(100,30).ToArgb()!=Color.DarkCyan.ToArgb())stable=false;
+    }
+    Expect(stable,"shimmer frames never clear unchanged artwork pixels");
+    Expect(shelf.Render(new Size(64,32),g=>g.Clear(Color.Blue))&&shelf.Frame.Size==new Size(64,32),"wheel frame safely resizes for a different shelf");
    }
   }
   static void CheckLibrary(){
@@ -224,30 +261,31 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.4.7/AeroGuide_v5.4.7_Windows_x64.msi";
-   Version current=new Version("5.4.6");
-   var release=ReleaseUpdater.Parse(Fixture("v5.4.7",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.4.7"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.4.6",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.4.8/AeroGuide_v5.4.8_Windows_x64.msi";
+   Version current=new Version("5.4.7");
+   var release=ReleaseUpdater.Parse(Fixture("v5.4.8",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.4.8"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.4.7",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.4.7",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.4.7",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.4.7","",url),"missing digest rejected");
-   Reject(Fixture("v5.4.7",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.4.7",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.4.7",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.4.7",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.4.7",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.4.7",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.4.7",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.4.8",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.4.8",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.4.8","",url),"missing digest rejected");
+   Reject(Fixture("v5.4.8",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.4.8",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.4.8",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.4.8",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.4.8",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.4.8",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.4.8",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.4.7",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.4.8",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://user@github.com/test")),"userinfo in redirect rejected");
    CheckArtwork();
    CheckLibrary();
+   CheckWheelStability();
    CheckOwnedCatalog();
    CheckCompactPanels();
    CheckStoreViewport();

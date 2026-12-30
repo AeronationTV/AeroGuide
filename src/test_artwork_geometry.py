@@ -45,3 +45,15 @@ for i in range(-275,276):
         assert 0<u0<u1<1 and 0<v0<v1<1
         assert abs(w*(u1-u0)/(h*(v1-v0))-aspect)<1e-8
 print('PASS: versioned/legacy Steam paths, traversal rejection, 551 case projections and intact art fitting')
+
+# Render beyond the old 2.75-slot cutoff. A 3.6-slot endpoint must be
+# completely outside the rail, including its shadow, in both layouts.
+for center,spacing,scale,left,right in [(1066,61,1,915,1217),(400,108,1.32,65,735)]:
+    for d in (-3.6,3.6):
+        factor=max(.58,1-.155*abs(d))
+        yaw=-.25-math.copysign(min(.92,abs(d)*.66),d)
+        radius=(82*factor*scale/2*abs(math.cos(yaw))+
+                12.5*factor*scale/2*abs(math.sin(yaw)))+5
+        x=center+d*spacing
+        assert x+radius<left if d<0 else x-radius>right
+print('PASS: covers slide entirely beyond both shelf edges before culling')

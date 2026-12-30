@@ -39,7 +39,7 @@ namespace AeroGuide {
  }
  // Trusted update channel: no API key, cookies, arbitrary mirrors or user-supplied URLs.
  static class ReleaseUpdater {
-  public const string Current="5.4.6";
+  public const string Current="5.4.7";
   public const string Repository="AeronationTV/AeroGuide";
   public const string ReleasesPage="https://github.com/"+Repository+"/releases";
   const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
@@ -690,6 +690,60 @@ namespace AeroGuide {
    return RectangleF.FromLTRB(r.Left+2,102,r.Right-2,r.Bottom-2);
   }
  }
+ // The wheel owns its images independently of the dashboard artwork cache.
+ // All operations run on the UI thread; background workers only deliver new bitmaps.
+ sealed class WheelArtworkCache:IDisposable {
+  sealed class Entry {public Bitmap Image;public long Used;}
+  readonly Dictionary<string,Entry> entries=new Dictionary<string,Entry>();
+  readonly int capacity;long clock;
+  internal WheelArtworkCache(int capacity){this.capacity=Math.Max(1,capacity);}
+  internal int Count{get{return entries.Count;}}
+  internal static bool Portrait(Bitmap image){return image!=null&&image.Height>image.Width*1.12;}
+  internal static bool Better(Bitmap candidate,Bitmap previous){
+   if(candidate==null)return false;if(previous==null)return true;
+   if(Portrait(candidate)!=Portrait(previous))return Portrait(candidate);
+   return (long)candidate.Width*candidate.Height>(long)previous.Width*previous.Height;
+  }
+  internal Bitmap Get(string id){Entry e;if(!entries.TryGetValue(id,out e))return null;e.Used=++clock;return e.Image;}
+  // Takes ownership even when the incoming image is rejected. A failed or lower
+  // quality refresh must never remove a successful cover.
+  internal bool Offer(string id,Bitmap candidate,ISet<string> pinned,out string evicted){
+   evicted=null;if(candidate==null)return false;
+   Entry old;
+   if(entries.TryGetValue(id,out old)){
+    old.Used=++clock;if(Object.ReferenceEquals(candidate,old.Image))return false;
+    if(!Better(candidate,old.Image)){candidate.Dispose();return false;}
+    Bitmap previous=old.Image;old.Image=candidate;previous.Dispose();return true;
+   }
+   if(entries.Count>=capacity){
+    var victim=entries.Where(p=>pinned==null||!pinned.Contains(p.Key)).OrderBy(p=>p.Value.Used).FirstOrDefault();
+    if(victim.Key==null){candidate.Dispose();return false;}
+    evicted=victim.Key;entries.Remove(evicted);victim.Value.Image.Dispose();
+   }
+   entries[id]=new Entry(){Image=candidate,Used=++clock};return true;
+  }
+  public void Dispose(){foreach(Entry e in entries.Values)e.Image.Dispose();entries.Clear();}
+ }
+ // Never present an unfinished scene. The two reusable surfaces preserve the
+ // previous complete image even if GDI+ rejects a new frame.
+ sealed class WheelFrameBuffer:IDisposable {
+  Bitmap front,back;
+  internal Bitmap Frame{get{return front;}}
+  internal bool Render(Size size,Action<Graphics> draw){
+   if(size.Width<=0||size.Height<=0)return false;
+   if(front!=null&&front.Size!=size)Dispose();
+   if(back!=null&&back.Size!=size){back.Dispose();back=null;}
+   if(back==null)back=new Bitmap(size.Width,size.Height,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+   try{using(Graphics g=Graphics.FromImage(back)){
+    g.Clear(Color.Transparent);g.SmoothingMode=SmoothingMode.AntiAlias;
+    g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+    draw(g);
+   }}catch(ExternalException ex){Debug.WriteLine(ex);return false;}
+     catch(ArgumentException ex){Debug.WriteLine(ex);return false;}
+   Bitmap previous=front;front=back;back=previous;return true;
+  }
+  public void Dispose(){if(front!=null)front.Dispose();if(back!=null)back.Dispose();front=back=null;}
+ }
  static class LibraryCaseLayout {
   internal static readonly RectangleF Stage=new RectangleF(30,142,740,177);
   internal static readonly RectangleF Details=new RectangleF(782,142,468,177);
@@ -1154,11 +1208,13 @@ namespace AeroGuide {
   // A circular, touch-driven game-case shelf, using the user's installed Steam titles.
   readonly System.Windows.Forms.Timer wheelTimer=new System.Windows.Forms.Timer();
   MemoryStream brandIconStream;System.Drawing.Icon brandWindowIcon;Bitmap brandLogo;
-  readonly Stopwatch wheelClock=Stopwatch.StartNew();long lastShimmerFrame=0;
+  readonly Stopwatch wheelClock=Stopwatch.StartNew();long lastShimmerFrame=0,lastWheelPrefetch=-200;
   readonly Dictionary<string,DateTime> wheelRetry=new Dictionary<string,DateTime>();
   List<Game> wheelGames=new List<Game>();
   bool wheelCollectionIsLibrary=false;string overviewWheelFocusId="",libraryWheelFocusId="";
-  readonly Dictionary<string,Bitmap> wheelCovers=new Dictionary<string,Bitmap>();
+  readonly WheelArtworkCache wheelCovers=new WheelArtworkCache(64);
+  readonly WheelFrameBuffer wheelFrame=new WheelFrameBuffer();
+  HashSet<string> wheelPinned=new HashSet<string>();
   readonly HashSet<string> wheelCoverLoading=new HashSet<string>();
   readonly Dictionary<string,string> wheelDescriptions=new Dictionary<string,string>();
   class WheelReview {
@@ -1232,7 +1288,7 @@ namespace AeroGuide {
    wheelDragging=false;Capture=false;wheelCollectionIsLibrary=library;wheelGames=list;
    int index=wheelGames.FindIndex(g=>g.Id==focus);
    if(index<0)index=wheelGames.FindIndex(g=>g.Id==settings.Selected);
-   wheelPosition=wheelTarget=Math.Max(0,index);wheelHits.Clear();ResetWheelIdle();InvalidateWheel();
+   wheelPosition=wheelTarget=Math.Max(0,index);wheelHits.Clear();wheelFrame.Dispose();ResetWheelIdle();InvalidateWheel();
   }
   void FocusWheel(string id){
    // Auto-follow and dashboard selection should never interrupt somebody
@@ -1286,39 +1342,63 @@ namespace AeroGuide {
    }
    bool show=WheelStable&&wheelGames.Count>0&&(DateTime.UtcNow-wheelLastAction).TotalMilliseconds>=1050;
    if(show!=wheelIdleVisible){wheelIdleVisible=show;redraw=true;if(show){EnsureWheelImages();EnsureWheelDescription();EnsureWheelReview();}}
+   if(wheelClock.ElapsedMilliseconds-lastWheelPrefetch>=150){lastWheelPrefetch=wheelClock.ElapsedMilliseconds;EnsureWheelImages();}
    if(wheelGames.Count>1&&wheelClock.ElapsedMilliseconds-lastShimmerFrame>=50){lastShimmerFrame=wheelClock.ElapsedMilliseconds;redraw=true;}
    if(redraw)InvalidateWheel();
   }
+  HashSet<string> WheelPins(){
+   var pinned=new HashSet<string>();if(!String.IsNullOrEmpty(settings.Selected))pinned.Add(settings.Selected);
+   if(wheelGames.Count==0)return pinned;
+   int center=(int)Math.Round(wheelPosition);
+   for(int offset=-5;offset<=5;offset++)pinned.Add(wheelGames[Wrapped(center+offset,wheelGames.Count)].Id);
+   int target=(int)Math.Round(wheelTarget);
+   for(int offset=-3;offset<=3;offset++)pinned.Add(wheelGames[Wrapped(target+offset,wheelGames.Count)].Id);
+   return pinned;
+  }
+  bool OfferWheelCover(string id,Bitmap image){
+   string evicted;bool changed=wheelCovers.Offer(id,image,wheelPinned,out evicted);
+   if(evicted!=null)wheelRetry.Remove(evicted);
+   return changed;
+  }
   Bitmap WheelCover(Game game){
-   Artwork a;Bitmap b=null;artCache.TryGetValue(game.Id,out a);wheelCovers.TryGetValue(game.Id,out b);
-   if(b!=null&&b.Height>b.Width*1.12)return b;
-   if(a!=null&&a.Cover!=null&&a.Cover.Height>a.Cover.Width*1.12)return a.Cover;
-   return b??(a==null?null:(a.Cover??a.Hero));
+   Bitmap image=wheelCovers.Get(game.Id);
+   if(WheelArtworkCache.Portrait(image))return image;
+   Artwork a;artCache.TryGetValue(game.Id,out a);
+   Bitmap shared=a==null?null:(a.Cover??a.Hero);
+   // Copy once into the shelf's own lifetime. The dashboard may evict/dispose
+   // its artwork at any time between paints; never borrow it for the carousel.
+   if(shared!=null&&(image==null||WheelArtworkCache.Portrait(shared))){
+    float ratio=Math.Min(1f,450f/Math.Max(shared.Width,shared.Height));
+    int width=Math.Max(1,(int)(shared.Width*ratio)),height=Math.Max(1,(int)(shared.Height*ratio));
+    if(image==null||height>width*1.12||((long)width*height>(long)image.Width*image.Height)){
+     Bitmap copy=null;try{copy=new Bitmap(shared,width,height);}catch(ExternalException){}catch(ArgumentException){}
+     if(copy!=null)OfferWheelCover(game.Id,copy);
+     image=wheelCovers.Get(game.Id);
+    }
+   }
+   return image;
   }
   void EnsureWheelImages(){
-   if(!WheelShown||wheelGames.Count==0||wheelCoverLoading.Count>=4)return;
+   if(!WheelShown||wheelGames.Count==0)return;
+   wheelPinned=WheelPins();
+   if(wheelCoverLoading.Count>=4)return;
    int center=(int)Math.Round(wheelPosition);
-   foreach(int offset in new[]{0,-1,1,-2,2,-3,3}){
+   foreach(int offset in new[]{0,-1,1,-2,2,-3,3,-4,4,-5,5}){
     if(wheelCoverLoading.Count>=4)break;Game game=wheelGames[Wrapped(center+offset,wheelGames.Count)];if(!SteamId(game.Id))continue;
     Bitmap previous=WheelCover(game);DateTime retry;
-    if(previous!=null&&previous.Height>previous.Width*1.12||wheelCoverLoading.Contains(game.Id)||wheelRetry.TryGetValue(game.Id,out retry)&&DateTime.UtcNow<retry)continue;
+    if(WheelArtworkCache.Portrait(previous)||wheelCoverLoading.Contains(game.Id)||wheelRetry.TryGetValue(game.Id,out retry)&&DateTime.UtcNow<retry)continue;
     string id=game.Id,root=scan.Root;wheelCoverLoading.Add(id);
     ThreadPool.QueueUserWorkItem(_=>{
      Bitmap image=null;try{image=SteamArtwork.LoadCase(root,id);}catch{}
      if(closing){if(image!=null)image.Dispose();return;}
      try{BeginInvoke((Action)(()=>{
       wheelCoverLoading.Remove(id);if(closing){if(image!=null)image.Dispose();return;}
-      wheelRetry[id]=DateTime.UtcNow.AddMinutes(image==null?1:5);
-      if(image!=null){
-       Bitmap oldImage;
-       if(wheelCovers.TryGetValue(id,out oldImage)&&oldImage!=null){if(oldImage.Height>oldImage.Width*1.12&&image.Height<=image.Width*1.12){image.Dispose();InvalidateWheel();return;}oldImage.Dispose();}
-       else if(wheelCovers.Count>=60){
-        string focus=WheelFocus==null?"":WheelFocus.Id;string old=wheelCovers.Keys.FirstOrDefault(k=>k!=focus&&k!=settings.Selected);
-        if(old!=null){if(wheelCovers[old]!=null)wheelCovers[old].Dispose();wheelCovers.Remove(old);wheelRetry.Remove(old);}
-       }
-       wheelCovers[id]=image;
-      }
-      InvalidateWheel();
+      wheelPinned=WheelPins();bool portrait=WheelArtworkCache.Portrait(image);
+      bool changed=OfferWheelCover(id,image);
+      if(portrait&&changed)wheelRetry.Remove(id);
+      else wheelRetry[id]=DateTime.UtcNow.AddMinutes(image==null?1:5);
+      // A failed or equal-quality refresh doesn't change the displayed image.
+      if(changed&&wheelPinned.Contains(id))InvalidateWheel();
      }));}catch{if(image!=null)image.Dispose();}
     });
    }
@@ -1342,8 +1422,10 @@ namespace AeroGuide {
   }
   List<WheelCase> VisibleCases(){
    List<WheelCase> cases=new List<WheelCase>();if(wheelGames.Count==0)return cases;int center=(int)Math.Round(wheelPosition);
-   for(int offset=-3;offset<=3;offset++){
-    int pos=center+offset;double d=pos-wheelPosition;if(Math.Abs(d)>2.75)continue;Game gm=wheelGames[Wrapped(pos,wheelGames.Count)];
+   // Continue projecting cases until they are physically outside the shelf clip.
+   // A cutoff inside the rail caused the outer covers to pop in/out.
+   for(int offset=-4;offset<=4;offset++){
+    int pos=center+offset;double d=pos-wheelPosition;if(Math.Abs(d)>3.6)continue;Game gm=wheelGames[Wrapped(pos,wheelGames.Count)];
     WheelCase old=cases.FirstOrDefault(x=>x.Game.Id==gm.Id);if(old!=null){if(Math.Abs(old.Distance)<=Math.Abs(d))continue;cases.Remove(old);}
     cases.Add(new WheelCase(gm,pos,d));
    }
@@ -1412,26 +1494,38 @@ namespace AeroGuide {
    }
    // Deepen the receding cases slightly while keeping their art readable.
    if(!focus){using(SolidBrush dim=new SolidBrush(Color.FromArgb((int)Math.Min(82,abs*28),bg)))g.FillPolygon(dim,face);
-    float phase=(float)((wheelClock.Elapsed.TotalSeconds/4.6+c.Position*0.117)%1.0);if(phase<0)phase+=1;
+    float phase=(float)((wheelClock.Elapsed.TotalSeconds/4.6+(c.Game.Id.GetHashCode()&0xffff)*0.117)%1.0);if(phase<0)phase+=1;
     GlossCase(g,face,front,phase,Math.Max(0.55f,1-abs*0.12f));
    }
    using(Pen rim=new Pen(focus?Mix(white,cyan,0.46f):Mix(border,tint,0.55f),focus?1.7f:0.8f))g.DrawPolygon(rim,face);
    using(Pen bevel=new Pen(Color.FromArgb(focus?155:85,255,255,255),0.85f)){g.DrawLine(bevel,tl,tr);g.DrawLine(bevel,tl,bl);}
    if(focus){using(Pen glow=new Pen(Color.FromArgb(105,cyan),2.8f))g.DrawLine(glow,tl,tr);}
    if(c.Game.Id==running&&focus){Rect(g,green,front.Right-15,front.Bottom-12,11,7,3);}
-   wheelHits.Add(new WheelHit(c.Position,bounds));
+   RectangleF hit=RectangleF.Intersect(bounds,WheelTouchArea);if(hit.Width>0&&hit.Height>0)wheelHits.Add(new WheelHit(c.Position,hit));
   }
   void SelectWheelGame(){Game gm=WheelFocus;if(gm!=null){bool fromLibrary=LibraryWheel;Choose(gm.Id,true);status="Selected "+gm.Name;if(fromLibrary)SetTab("Overview");}}
   void LaunchWheelGame(){Game gm=WheelFocus;if(gm!=null&&gm.Installed&&SteamId(gm.Id)){Choose(gm.Id,false);settings.AutoFollow=true;Save();Open("steam://rungameid/"+gm.Id);status="Launching "+gm.Name+" through Steam…";}}
+  void PaintCaseShelf(Graphics g,RectangleF stage,RectangleF clip,Bitmap backdrop,float dim,RectangleF arc){
+   wheelPinned=WheelPins();
+   var previousHits=wheelHits.ToArray();wheelHits.Clear();
+   Size pixels=new Size((int)Math.Round(stage.Width*2),(int)Math.Round(stage.Height*2));
+   bool complete=wheelFrame.Render(pixels,frame=>{
+    frame.ScaleTransform(2f,2f);frame.TranslateTransform(-stage.X,-stage.Y);
+    Rect(frame,Mix(bg,cyan,0.045f),stage.X,stage.Y,stage.Width,stage.Height,8);
+    ArtworkPocket(frame,backdrop,stage.X,stage.Y,stage.Width,stage.Height,dim);
+    using(Pen rail=new Pen(Mix(border,cyan,0.25f),1.2f))frame.DrawArc(rail,arc.X,arc.Y,arc.Width,arc.Height,180,180);
+    GraphicsState state=frame.Save();frame.SetClip(clip,CombineMode.Intersect);
+    foreach(WheelCase c in VisibleCases())DrawWheelCase(frame,c);
+    frame.Restore(state);
+   });
+   if(!complete){wheelHits.Clear();if(wheelFrame.Frame!=null)wheelHits.AddRange(previousHits);}
+   Bitmap ready=wheelFrame.Frame;
+   if(ready!=null)g.DrawImage(ready,stage,new RectangleF(0,0,ready.Width,ready.Height),GraphicsUnit.Pixel);
+  }
   void PaintWheel(Graphics g){
    Panel(g,868,64,396,250);DrawLabel(g,"GAME CASES",882,73,176);TextAt(g,wheelGames.Count+" installed",1065,72,184,23,11,muted,true,true);
    if(wheelGames.Count==0){TextAt(g,"No installed Steam games found",882,125,368,42,18,white,true,true);TextAt(g,"Open Steam, rescan your library, or choose a saved profile.",892,169,348,47,13,muted,false,true,true);ArtworkPocket(g,SceneImage,882,219,368,47,0.22f);DrawButton(g,"Open library",882,273,368,29,()=>SetTab("Library"),true);return;}
-   Rect(g,Mix(bg,cyan,0.045f),882,96,368,137,8);
-   ArtworkPocket(g,SceneImage,882,96,368,137,0.36f);
-   // A softly lit curved display rail gives the cases a distinct dashboard style.
-   using(Pen rail=new Pen(Mix(border,cyan,0.25f),1.2f))g.DrawArc(rail,914,194,306,47,180,180);
-   wheelHits.Clear();GraphicsState state=g.Save();g.SetClip(new RectangleF(915,97,302,136),CombineMode.Intersect);
-   foreach(WheelCase c in VisibleCases())DrawWheelCase(g,c);g.Restore(state);
+   PaintCaseShelf(g,new RectangleF(882,96,368,137),new RectangleF(915,97,302,136),SceneImage,0.36f,new RectangleF(914,194,306,47));
    DrawButton(g,"‹",884,142,28,42,()=>MoveWheel(-1));DrawButton(g,"›",1220,142,28,42,()=>MoveWheel(1));
    Game focused=WheelFocus;
    if(wheelIdleVisible&&focused!=null){
@@ -1467,11 +1561,8 @@ namespace AeroGuide {
     TextAt(g,empty,stage.X,stage.Y+22,1220,110,18,white,false,true,true);wheelHits.Clear();return;
    }
    Game focused=WheelFocus;
-   Rect(g,Mix(bg,cyan,0.045f),stage.X,stage.Y,stage.Width,stage.Height,8);
-   ArtworkPocket(g,focused==null?null:WheelCover(focused),stage.X,stage.Y,stage.Width,stage.Height,0.40f);
-   using(Pen rail=new Pen(Mix(border,cyan,0.25f),1.2f))g.DrawArc(rail,74,268,652,48,180,180);
-   wheelHits.Clear();GraphicsState state=g.Save();g.SetClip(LibraryCaseLayout.Touch,CombineMode.Intersect);
-   foreach(WheelCase c in VisibleCases())DrawWheelCase(g,c);g.Restore(state);
+   wheelPinned=WheelPins();
+   PaintCaseShelf(g,stage,LibraryCaseLayout.Touch,focused==null?null:WheelCover(focused),0.40f,new RectangleF(74,268,652,48));
    DrawButton(g,"‹",34,205,28,42,()=>MoveWheel(-1));DrawButton(g,"›",738,205,28,42,()=>MoveWheel(1));
    Rect(g,Mix(panel,cyan,0.075f),detail.X,detail.Y,detail.Width,detail.Height,8);
    HairlineOutline(g,Mix(border,cyan,0.27f),detail,6);
@@ -2039,7 +2130,7 @@ namespace AeroGuide {
    wheelTimer.Interval=25;wheelTimer.Tick+=WheelAnimation;wheelTimer.Start();
    storeFadeTimer.Interval=16;storeFadeTimer.Tick+=StoreFadeTick;
    KeyDown+=(s,e)=>{if(guideView!=null&&guideView.ContainsFocus||storeView!=null&&storeView.ContainsFocus)return;if(e.KeyCode==Keys.F11){ToggleFull();e.Handled=true;}if(e.KeyCode==Keys.Escape){if(StoreActive)ToggleLibraryStore();else if(!storeFadeTimer.Enabled){if(full)ToggleFull();else Close();}e.Handled=true;}};
-   tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{InitEdgeTray();StartScan();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>{GuideLayout();StoreLayout();};FormClosing+=(s,e)=>{if(installingUpdate){if(updateCancel!=null)updateCancel.Cancel();e.Cancel=true;updateMessage="Canceling update…";Invalidate();return;}closing=true;tick.Stop();wheelTimer.Stop();StopStoreFade();storeFadeTimer.Dispose();Save();foreach(Bitmap b in wheelCovers.Values)if(b!=null)b.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(storeView!=null){try{storeView.Dispose();}catch{}storeView=null;}storeCore=null;if(panorama!=null){panorama.Dispose();panorama=null;}ClearPocketRasters();ClearLibraryTiles();foreach(Artwork a in artCache.Values)a.Dispose();};
+   tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{InitEdgeTray();StartScan();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>{GuideLayout();StoreLayout();};FormClosing+=(s,e)=>{if(installingUpdate){if(updateCancel!=null)updateCancel.Cancel();e.Cancel=true;updateMessage="Canceling update…";Invalidate();return;}closing=true;tick.Stop();wheelTimer.Stop();StopStoreFade();storeFadeTimer.Dispose();Save();wheelFrame.Dispose();wheelCovers.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(storeView!=null){try{storeView.Dispose();}catch{}storeView=null;}storeCore=null;if(panorama!=null){panorama.Dispose();panorama=null;}ClearPocketRasters();ClearLibraryTiles();foreach(Artwork a in artCache.Values)a.Dispose();};
   }
   void SelectDisplay(){
    Screen[] screens=Screen.AllScreens;Screen screen=screens.FirstOrDefault(s=>s.DeviceName==settings.Display);
@@ -2120,7 +2211,12 @@ namespace AeroGuide {
   void Bar(Graphics g,float x,float y,float w,int done,int total,Color color){Rect(g,ColorTranslator.FromHtml("#20313E"),x,y,w,6,3);if(total>0&&done>0)Rect(g,color,x,y,w*Math.Min(1,done/(float)total),6,3);}
   void SetTab(string s){if(wheelDragging){wheelDragging=false;Capture=false;wheelTarget=Math.Round(wheelPosition);}StopStoreFade();tab=s;storeMode=false;RefreshWheelGames();GuideLayout();StoreLayout();if(s=="Library"&&settings.LibraryAllGames)RefreshOwnedLibrary(false);if(WheelShown){ResetWheelIdle();EnsureWheelImages();}Invalidate();}
   protected override void OnPaint(PaintEventArgs e){
-   base.OnPaint(e);Graphics g=e.Graphics;g.Clear(bg);scale=StoreViewport.Scale(ClientSize);if(scale<=0)return;
+   base.OnPaint(e);Graphics g=e.Graphics;
+   // Do not clear the entire WinForms back buffer during a partial wheel repaint.
+   // Restrict the clear and all subsequent paints to the damaged device pixels.
+   g.SetClip(e.ClipRectangle,CombineMode.Intersect);
+   using(SolidBrush clear=new SolidBrush(bg))g.FillRectangle(clear,e.ClipRectangle);
+   scale=StoreViewport.Scale(ClientSize);if(scale<=0)return;
    if(StoreActive){
     ox=0;oy=0;g.ScaleTransform(scale,scale);g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
     hits.Clear();PaintStore(g,ClientSize.Width/scale,ClientSize.Height/scale);return;

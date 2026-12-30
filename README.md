@@ -1,10 +1,14 @@
-# AeroGuide v5.4.6 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.4.7 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
 **[Download the latest Windows package](https://github.com/AeronationTV/AeroGuide/releases/latest)** · [View release history](https://github.com/AeronationTV/AeroGuide/releases)
 
 AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed for the 2560 × 720 EDGE display.
+
+## v5.4.7 — stable game covers
+
+Library and Overview Cases keep nearby artwork in a dedicated, bounded cache. Successful covers survive failed refreshes, visible neighbors cannot be evicted, and frames are composed offscreen before display. Outer cases slide beyond the rail before being culled; the 3D effect and subtle shimmer are retained.
 
 ## Getting started
 
