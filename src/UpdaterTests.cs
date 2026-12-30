@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.4.5"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.4.6"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -84,6 +84,57 @@ namespace AeroGuide {
    Expect(!SteamStoreNavigation.Allowed("http://store.steampowered.com/")&&!SteamStoreNavigation.Allowed("https://store.steampowered.com.example.com/")&&!SteamStoreNavigation.Allowed("https://store.steampowered.com:8443/"),"untrusted Store hosts, non-HTTPS and alternate ports rejected");
    Expect(!SteamStoreNavigation.Allowed("https://login.steampowered.com/")&&!SteamStoreNavigation.Allowed("https://store.steampowered.com/login/")&&!SteamStoreNavigation.Allowed("https://store.steampowered.com/%63heckout/")&&!SteamStoreNavigation.Allowed("https://store.steampowered.com/cart/"),"account and checkout navigation stays in regular browser");
    Expect(!SteamStoreNavigation.Allowed("steam://store/620")&&!SteamStoreNavigation.Allowed("file:///C:/Users/test")&&!SteamStoreNavigation.Allowed("https://user@store.steampowered.com/"),"external protocols and userinfo blocked in Store");
+  }
+  static Dictionary<string,object> CatalogJson(string json){return Store.Json().Deserialize<Dictionary<string,object>>(json);}
+  static void CheckOwnedCatalog(){
+   string key=new string('a',32),steamId="76561198000000001";
+   var endpoint=new Uri(SteamLibraryCatalog.OwnedRequest(key,steamId));
+   Expect(endpoint.Scheme=="https"&&endpoint.Host=="api.steampowered.com"&&endpoint.AbsolutePath=="/IPlayerService/GetOwnedGames/v1/","owned-library request stays on the official Steam API");
+   string payload=Uri.UnescapeDataString(endpoint.Query.Split('&').Single(part=>part.StartsWith("input_json=")).Substring("input_json=".Length));
+   var input=CatalogJson(payload);
+   Expect(Convert.ToString(input["steamid"],System.Globalization.CultureInfo.InvariantCulture)==steamId&&Convert.ToBoolean(input["include_appinfo"])&&Convert.ToBoolean(input["include_played_free_games"])&&!input.ContainsKey("appids_filter"),"owned games request includes names, played free games and the entire account");
+   string json="{\"response\":{\"game_count\":5,\"games\":[{\"appid\":620,\"name\":\"Portal 2\"},{\"appid\":730,\"name\":\"Counter-Strike 2\"},{\"appid\":400,\"name\":\"Portal\"},{\"appid\":999999},{\"appid\":228980,\"name\":\"Steamworks Common Redistributables\"}]}}";
+   var owned=SteamLibraryCatalog.ParseOwned(CatalogJson(json));
+   Expect(owned.Count==4&&owned.All(g=>g.Owned&&!g.Installed)&&owned.Single(g=>g.Id=="999999").Name=="Steam app 999999","parse named, free, delisted or unnamed titles without claiming installation");
+   var installed=new[]{new Game("620","Portal 2 local",@"C:\Steam\Portal 2"),new Game("570","Dota 2",@"D:\Steam\Dota 2"),new Game("228980","Redistributables",@"C:\Steam\redist")};
+   var saved=new[]{new Game("620","Old Portal",""),new Game("730","Old Counter Strike",""),new Game("manual-1","My local profile","")};
+   var onlyInstalled=SteamLibraryCatalog.Build(installed,owned,saved,false,"");
+   Expect(onlyInstalled.Count==2&&onlyInstalled.All(g=>g.Installed),"Installed scope and Overview remain local installations only");
+   var all=SteamLibraryCatalog.Build(installed,owned,saved,true,"");
+   Expect(all.Count==6&&all.Select(g=>g.Id).Distinct().Count()==6,"All Games merges account, local installations and saved profiles without duplicates");
+   var portal=all.Single(g=>g.Id=="620");var notInstalled=all.Single(g=>g.Id=="730");var local=all.Single(g=>g.Id=="570");var manual=all.Single(g=>g.Id=="manual-1");
+   Expect(portal.Owned&&portal.Installed&&portal.Name=="Portal 2 local"&&local.Installed&&!local.Owned,"actual manifest installation wins, local-only games are not falsely marked owned");
+   Expect(notInstalled.Owned&&!notInstalled.Installed&&notInstalled.Name=="Counter-Strike 2"&&!manual.Owned&&!manual.Installed,"uninstalled account title and saved profile stay distinct");
+   Expect(SteamLibraryCatalog.GameStatus(portal,"620")=="Running"&&SteamLibraryCatalog.GameStatus(local,"")=="Installed"&&SteamLibraryCatalog.GameStatus(notInstalled,"730")=="Not installed"&&SteamLibraryCatalog.GameStatus(manual,"")=="Saved profile","installed, running, uninstalled and saved status labels");
+   Expect(SteamLibraryCatalog.Build(installed,owned,saved,true,"PORTAL").Count==2&&SteamLibraryCatalog.Build(installed,owned,saved,true,"730").Single().Id=="730"&&SteamLibraryCatalog.Build(installed,owned,saved,false,"730").Count==0,"name and app ID search are consistent across account scope and view");
+   Expect(SteamLibraryCatalog.ParseOwned(CatalogJson("{\"response\":{\"game_count\":0}}")).Count==0,"explicitly empty account is accepted");
+   foreach(string invalid in new[]{"{\"response\":{}}","{}","{\"response\":{\"game_count\":1}}","{\"response\":{\"game_count\":1,\"games\":[]}}" }){
+    bool rejected=false;try{SteamLibraryCatalog.ParseOwned(CatalogJson(invalid));}catch(InvalidDataException){rejected=true;}
+    Expect(rejected,"private or incomplete Steam response cannot masquerade as a successfully empty library");
+   }
+   var large=Enumerable.Range(1,6000).Select(i=>new Game((100000+i).ToString(),"Game "+i.ToString("D4"),"",true));
+   Expect(SteamLibraryCatalog.Build(installed,large,null,true,"").Count==6002,"large owned-game collection is not truncated");
+  }
+  static void CheckCompactPanels(){
+   RectangleF left=CompactPanelLayout.Frame(16,64,392,250),middle=CompactPanelLayout.Frame(420,64,436,250),right=CompactPanelLayout.Frame(868,64,396,250),all=CompactPanelLayout.Frame(16,64,1248,250);
+   Expect(left.Left==4&&right.Right==1276&&left.Top==57&&right.Bottom==323&&middle.Left-left.Right==4&&right.Left-middle.Right==4,"compact panels use 4-unit horizontal gutters, 4-unit edge margins and taller frames");
+   Expect(all.Width==1272&&all.Height==266,"full-width panels reclaim unused outer padding");
+   foreach(float deviceScale in new[]{0.75f,1f,1.25f,2f,3f})Expect(Math.Abs(CompactPanelLayout.Hairline(deviceScale)*deviceScale-1f)<0.001f,"one-device-pixel panel outline at scale "+deviceScale);
+   RectangleF browser=CompactPanelLayout.GuideBrowser(false),wide=CompactPanelLayout.GuideBrowser(true);
+   Expect(middle.Contains(browser)&&browser.Top==102&&browser.Bottom==321&&browser.Width==440&&browser.Height==219&&browser.Width*browser.Height>420*199,"YouTube pane expands without overlapping its toolbar or neighbor panels");
+   Expect(CompactPanelLayout.Frame(420,64,844,250).Contains(wide)&&wide.Width==856&&wide.Height==219,"expanded YouTube pane also uses the reclaimed space");
+   Expect(all.Contains(LibraryCaseLayout.Stage)&&all.Contains(LibraryCaseLayout.Details)&&LibraryCaseLayout.Repaint.Contains(LibraryCaseLayout.Stage)&&LibraryCaseLayout.Repaint.Contains(LibraryCaseLayout.Details)&&!LibraryCaseLayout.Stage.IntersectsWith(LibraryCaseLayout.Details)&&LibraryCaseLayout.Stage.Contains(LibraryCaseLayout.Touch),"library case stage, touch area and details stay separate inside compact panels");
+   bool fits=true;
+   for(int i=-275;i<=275;i++){
+    double d=i/100.0,abs=Math.Abs(d),factor=Math.Max(0.58,1-0.155*abs),size=LibraryCaseLayout.CaseScale;
+    double w=82*factor*size,h=118*factor*size,zDepth=12.5*factor*size,cx=LibraryCaseLayout.CenterX+d*LibraryCaseLayout.Spacing,cy=LibraryCaseLayout.CenterY+abs*6*size;
+    double yaw=-0.25-Math.Sign(d)*Math.Min(0.92,abs*0.66),pitch=-0.15-abs*0.018;
+    foreach(double x in new[]{-w/2,w/2})foreach(double y in new[]{-h/2,h/2})foreach(double z in new[]{-zDepth/2,zDepth/2}){
+     double rx=x*Math.Cos(yaw)+z*Math.Sin(yaw),rz=-x*Math.Sin(yaw)+z*Math.Cos(yaw);
+     if(!LibraryCaseLayout.Touch.Contains((float)(cx+rx),(float)(cy+y*Math.Cos(pitch)-rz*Math.Sin(pitch))))fits=false;
+    }
+   }
+   Expect(fits,"all 551 larger library case projections stay inside the swipe rail");
   }
   static void CheckStoreViewport(){
    Rectangle native=StoreViewport.BrowserBounds(new Size(2560,720));
@@ -173,30 +224,32 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.4.6/AeroGuide_v5.4.6_Windows_x64.msi";
-   Version current=new Version("5.4.5");
-   var release=ReleaseUpdater.Parse(Fixture("v5.4.6",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.4.6"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.4.5",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.4.7/AeroGuide_v5.4.7_Windows_x64.msi";
+   Version current=new Version("5.4.6");
+   var release=ReleaseUpdater.Parse(Fixture("v5.4.7",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.4.7"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.4.6",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.4.6",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.4.6",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.4.6","",url),"missing digest rejected");
-   Reject(Fixture("v5.4.6",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.4.6",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.4.6",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.4.6",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.4.6",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.4.6",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.4.6",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.4.7",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.4.7",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.4.7","",url),"missing digest rejected");
+   Reject(Fixture("v5.4.7",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.4.7",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.4.7",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.4.7",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.4.7",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.4.7",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.4.7",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.4.6",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.4.7",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://user@github.com/test")),"userinfo in redirect rejected");
    CheckArtwork();
    CheckLibrary();
+   CheckOwnedCatalog();
+   CheckCompactPanels();
    CheckStoreViewport();
    CheckWidgetsShortcut();
    return 0;
