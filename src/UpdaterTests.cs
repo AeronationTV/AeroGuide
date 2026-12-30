@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.7"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.8"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -294,6 +294,44 @@ namespace AeroGuide {
     bool nonBlack=false;for(int x=0;x<1280&&!nonBlack;x+=2)for(int y=0;y<360;y+=2)if(frame.GetPixel(x,y).ToArgb()!=Color.Black.ToArgb()){nonBlack=true;break;}
     Expect(nonBlack,"confetti renders visible animated particles on a real Windows bitmap");
    }
+  }
+  static void CheckLaunchRefresh(){
+   var launch=new GameLaunchState();
+   Expect(launch.ObserveRegistry("42",true,0)&&launch.ActiveId=="42","Steam registry launch immediately activates known title");
+   int revision=launch.Revision;
+   Expect(!launch.ObserveRegistry("42",true,250)&&launch.Revision==revision,"unchanged registry polls never interrupt manual browsing");
+   Expect(!launch.ObserveProcesses(new[]{"99"},"99",revision,250)&&launch.ActiveId=="42","foreground or process changes cannot override known Steam launch");
+   Expect(launch.ObserveRegistry("99",true,500)&&launch.ActiveId=="99","new Steam title replaces running game");
+   Expect(!launch.ObserveProcesses(new[]{"42"},"42",revision,550)&&launch.ActiveId=="99","stale background scan cannot roll back new Steam launch");
+   Expect(!launch.ObserveRegistry("",false,600)&&!launch.ObserveRegistry("99",true,800),"temporary registry glitch does not replay launch");
+   launch.ObserveRegistry("0",false,1000);
+   Expect(launch.ObserveRegistry("99",true,1750),"same game relaunch refreshes the dashboard after confirmed registry clear");
+   Expect(!launch.ObserveRegistry("100",false,2000)&&launch.ActiveId=="99","unknown launch waits for newly installed title catalog");
+   Expect(launch.ObserveRegistry("100",true,2250)&&launch.ActiveId=="100","newly cataloged launch resolves without another registry change");
+   launch.ObserveRegistry("",false,2500);
+   Expect(!launch.ObserveProcesses(new string[0],"",launch.Revision,3500)&&launch.ActiveId=="","confirmed game exit keeps no running title");
+   Expect(launch.ObserveProcesses(new[]{"55"},"55",launch.Revision,3750)&&launch.ActiveId=="55","process-only Steam launch is supported");
+   Expect(!launch.ObserveProcesses(new[]{"55"},"55",launch.Revision,4000),"unchanged fallback process scan does not repeat launch");
+   Expect(launch.ObserveProcesses(new[]{"55","66"},"55",launch.Revision,4500)&&launch.ActiveId=="66","new game process takes priority over previously running game");
+   Expect(!launch.ObserveProcesses(new[]{"55","66"},"55",launch.Revision,5000)&&launch.ActiveId=="66","foreground switch alone does not replace latest process launch");
+   Expect(GameLaunchState.Normalize("0")==""&&GameLaunchState.Normalize("228980")==""&&GameLaunchState.Normalize("4294967296")==""&&GameLaunchState.Normalize("00042")=="42","launch identifiers reject invalid and redistributable values");
+   var old=Store.Json().Deserialize<Settings>("{\"AutoFollow\":false}");
+   GameLaunchState.Migrate(old);
+   Expect(old.AutoFollow&&old.LaunchFollowMigrated,"legacy manual pin migrates once to automatic game launch following");
+   old.AutoFollow=false;old=Store.Json().Deserialize<Settings>(Store.Json().Serialize(old));GameLaunchState.Migrate(old);
+   Expect(!old.AutoFollow,"explicit auto-follow disable persists after migration");
+  }
+  static void CheckPanelTransparency(){
+   var legacy=Store.Json().Deserialize<Settings>("{\"Topmost\":true}");
+   Expect(legacy.PanelTransparency==19&&PanelAppearance.Alpha(19)==207,"legacy panel transparency matches prior appearance");
+   Expect(PanelAppearance.Alpha(-100)==255&&PanelAppearance.Alpha(100)==153&&PanelAppearance.Alpha(0)==255&&PanelAppearance.Alpha(40)==153,"transparency settings clamp to solid through 40 percent");
+   legacy.PanelTransparency=35;
+   var saved=Store.Json().Deserialize<Settings>(Store.Json().Serialize(legacy));
+   Expect(saved.PanelTransparency==35,"panel transparency persists in theme settings");
+   Color art=Color.FromArgb(150,135,120),surface=Color.FromArgb(19,29,41);
+   Color solid=ArtworkScene.Mix(art,surface,PanelAppearance.Alpha(0)/255f),clear=ArtworkScene.Mix(art,surface,PanelAppearance.Alpha(40)/255f);
+   Expect(clear.R>solid.R+40&&clear.G>solid.G+30,"increased transparency reveals real background art");
+   Expect(Contrast(PanelAppearance.Muted(40),clear)>=4.5,"muted text brightens against the more transparent panel");
   }
   static void CheckThemes(){
    var legacy=Store.Json().Deserialize<Settings>("{\"Topmost\":true}");
@@ -628,24 +666,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.8/AeroGuide_v5.5.8_Windows_x64.msi";
-   Version current=new Version("5.5.7");
-   var release=ReleaseUpdater.Parse(Fixture("v5.5.8",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.5.8"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.5.7",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.9/AeroGuide_v5.5.9_Windows_x64.msi";
+   Version current=new Version("5.5.8");
+   var release=ReleaseUpdater.Parse(Fixture("v5.5.9",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.5.9"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.5.8",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.5.8",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.5.8",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.5.8","",url),"missing digest rejected");
-   Reject(Fixture("v5.5.8",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.5.8",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.5.8",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.5.8",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.5.8",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.5.8",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.5.8",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.5.9",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.5.9",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.5.9","",url),"missing digest rejected");
+   Reject(Fixture("v5.5.9",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.5.9",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.5.9",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.5.9",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.5.9",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.5.9",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.5.9",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.5.8",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.5.9",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");
@@ -655,6 +693,8 @@ namespace AeroGuide {
    CheckWheelStability();
    CheckPhysicalCases();
    CheckThemes();
+   CheckLaunchRefresh();
+   CheckPanelTransparency();
    CheckVividAndCelebration();
    CheckStartupLogo();
    CheckAchievementCelebrations();

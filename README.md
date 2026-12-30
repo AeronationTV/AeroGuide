@@ -1,10 +1,16 @@
-# AeroGuide v5.5.7 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.5.8 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
 **[Download the latest Windows package](https://github.com/AeronationTV/AeroGuide/releases/latest)** · [View release history](https://github.com/AeronationTV/AeroGuide/releases)
 
 AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed for the 2560 × 720 EDGE display.
+
+## Automatic game launch refresh and panel transparency (v5.5.8)
+
+AeroGuide observes Steam’s running App ID every 250 ms, with a read-only installed-game process scan fallback. A newly detected game refreshes the selected title, local and cloud achievement requests, artwork, Intel, Overview case focus and automatic YouTube guide search. Older scans cannot replace a newer launch. Manual library browsing no longer silently turns auto-follow off or gets overwritten by unchanged launch signals. A one-time settings migration enables auto-follow; subsequently disabling it explicitly is respected. Library case browsing keeps its independent focus. Detection ultimately depends on Steam’s local signals and known games; cloud achievement data and remote artwork may still take time to arrive.
+
+Themes → Panel transparency allows 0–40% transparency with touch/controller plus/minus steps, track presets, a live artwork-backed panel preview and saved preference. Default is 19%, matching the previous artwork panel appearance. Native YouTube and Steam Store content are unaffected. The Overview upper-right title bar and case shelf reveal substantially more existing game art without reducing the browser area.
 
 ## Compact YouTube toolbar (v5.5.7)
 
@@ -58,7 +64,7 @@ Library and Overview Cases keep nearby artwork in a dedicated, bounded cache. Su
 
 1. Close older AeroGuide versions. Download the Windows x64 MSI and install it for your Windows account, then open AeroGuide from the Start menu. Alternatively, extract the complete portable ZIP and keep the supplied DLLs beside AeroGuide.exe. Set Windows to **Extend these displays**. The application is compiled on Windows before distribution and requires no first-run compiler.
 2. AeroGuide automatically selects a 2560 × 720 display; if necessary, choose it in Settings. F11 switches between fullscreen and windowed mode with the app focused.
-3. Launch a Steam game or select one in the library. Auto-follow switches the displayed game when a running game is detected. Manual selection pins the game until Auto-follow is reenabled.
+3. Launch a Steam game or select one in the library. Auto-follow switches the displayed game when a running game is detected. Manual selection lets you browse another game until the next actual launch; switch Auto-follow off explicitly if you want to keep a pinned selection.
 4. The Overview is arranged in three panels: Steam achievements, interactive YouTube guides, and an installed-game case carousel.
 
 Existing profiles, notes and measured playtime remain under `%LOCALAPPDATA%\AeroGuide\profiles.json`. The former Collectibles tab and tracker controls have been removed; old saved collectible and mission fields remain in storage for compatibility, and are not displayed.

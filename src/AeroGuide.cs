@@ -33,14 +33,14 @@ namespace AeroGuide {
  public class Settings {
   public string Display {get;set;} public bool Topmost {get;set;} public bool AutoFollow {get;set;} public bool AutoGuide {get;set;} public bool AutoUpdate {get;set;} 
   public bool SpoilerSafe {get;set;} public bool LibraryAllGames {get;set;} public bool LibraryCases {get;set;} public string Selected {get;set;} public string SteamID {get;set;}
-  public string ThemeColor {get;set;} public bool ControllerEnabled {get;set;} public int VividLevel {get;set;} public bool Celebrations {get;set;} public bool StartupLogoEnabled {get;set;}
+  public int PanelTransparency {get;set;} public bool LaunchFollowMigrated {get;set;} public string ThemeColor {get;set;} public bool ControllerEnabled {get;set;} public int VividLevel {get;set;} public bool Celebrations {get;set;} public bool StartupLogoEnabled {get;set;}
   public string WidgetShortcut {get;set;} public bool WidgetShortcutConfirmed {get;set;} public bool WidgetFocusICue {get;set;}
   public Dictionary<string,Profile> Profiles {get;set;}
-  public Settings(){ThemeColor=ThemePalette.DefaultHex;ControllerEnabled=true;VividLevel=1;Celebrations=true;StartupLogoEnabled=true;Display="";Topmost=true;AutoFollow=true;AutoGuide=true;AutoUpdate=true;SpoilerSafe=true;LibraryAllGames=false;LibraryCases=false;Selected="";SteamID="";WidgetShortcut=EdgeWidgetShortcut.Default;WidgetShortcutConfirmed=false;WidgetFocusICue=false;Profiles=new Dictionary<string,Profile>();}
+  public Settings(){PanelTransparency=PanelAppearance.DefaultTransparency;ThemeColor=ThemePalette.DefaultHex;ControllerEnabled=true;VividLevel=1;Celebrations=true;StartupLogoEnabled=true;Display="";Topmost=true;AutoFollow=true;AutoGuide=true;AutoUpdate=true;SpoilerSafe=true;LibraryAllGames=false;LibraryCases=false;Selected="";SteamID="";WidgetShortcut=EdgeWidgetShortcut.Default;WidgetShortcutConfirmed=false;WidgetFocusICue=false;Profiles=new Dictionary<string,Profile>();}
  }
  // Trusted update channel: no API key, cookies, arbitrary mirrors or user-supplied URLs.
  static class ReleaseUpdater {
-  public const string Current="5.5.7";
+  public const string Current="5.5.8";
   public const string Repository="AeronationTV/AeroGuide";
   public const string ReleasesPage="https://github.com/"+Repository+"/releases";
   const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
@@ -270,7 +270,58 @@ namespace AeroGuide {
    return game.Installed?"Installed":game.Owned?"Not installed":"Saved profile";
   }
  }
- public class ScanResult { public List<Game> Games=new List<Game>(); public string Running=""; public string Root=""; }
+ public class ScanResult { public List<Game> Games=new List<Game>(); public List<string> RunningGames=new List<string>(); public string Running=""; public string Root=""; }
+ // Registry is the primary launch signal; process snapshots are a fallback.
+ // Repeated scans never steal a manually browsed selection. A launch is an event.
+ static class PanelAppearance {
+  internal const int DefaultTransparency=19,MaxTransparency=40;
+  internal static int Normalize(int value){return Math.Max(0,Math.Min(MaxTransparency,value));}
+  internal static int Alpha(int value){return (int)Math.Round(255*(100-Normalize(value))/100.0);}
+  internal static Color Muted(int value){return ArtworkScene.Mix(ColorTranslator.FromHtml("#9BAFBE"),ColorTranslator.FromHtml("#F1F7FA"),Math.Max(0,Normalize(value)-DefaultTransparency)*0.014f);}
+ }
+ sealed class GameLaunchState {
+  internal string ActiveId{get;private set;}
+  internal string RegistryId{get;private set;}
+  internal int Revision{get;private set;}
+  string appliedRegistry="";long clearedAt=-1;bool relaunch;
+  HashSet<string> previousProcesses=new HashSet<string>();
+  internal GameLaunchState(){ActiveId=RegistryId="";}
+  internal static string Normalize(string value){uint id;return UInt32.TryParse(value,NumberStyles.None,CultureInfo.InvariantCulture,out id)&&id!=0&&id!=228980?id.ToString(CultureInfo.InvariantCulture):"";}
+  // Returns true on a launch, even when a game was closed/reopened with the same ID.
+  internal bool ObserveRegistry(string raw,bool known,long now){
+   string id=Normalize(raw);
+   if(id!=RegistryId){
+    Revision++;RegistryId=id;
+    if(id==""){clearedAt=now;relaunch=false;return false;}
+    relaunch=clearedAt>=0&&now-clearedAt>=500;
+    clearedAt=-1;
+   }
+   if(id==""||!known)return false;
+   bool changed=id!=ActiveId||relaunch;
+   // A temporarily unknown ID can be resolved by a fresh catalog scan.
+   if(id==appliedRegistry&&!changed)return false;
+   ActiveId=id;appliedRegistry=id;relaunch=false;return changed;
+  }
+  internal bool ObserveProcesses(IEnumerable<string> games,string preferred,int revision,long now){
+   if(revision!=Revision)return false;
+   var current=new HashSet<string>(games.Where(x=>Normalize(x)!=""));
+   var added=current.Where(x=>!previousProcesses.Contains(x)).ToList();
+   previousProcesses=current;
+   // Known Steam registry changes win rather than foreground-window changes.
+   if(RegistryId!=""&&RegistryId==ActiveId)return false;
+   if(RegistryId==""&&clearedAt>=0&&now-clearedAt<500)return false;
+   string next=added.Contains(preferred)?preferred:added.FirstOrDefault();
+   if(next==null)next=current.Contains(ActiveId)?ActiveId:current.Contains(preferred)?preferred:current.FirstOrDefault()??"";
+   if(next==ActiveId)return false;
+   ActiveId=next;return next!="";
+  }
+  internal static void Migrate(Settings settings){
+   // Old manual selection silently turned follow off. Enable once; subsequent
+   // explicit user preferences are respected.
+   if(!settings.LaunchFollowMigrated){settings.AutoFollow=true;settings.LaunchFollowMigrated=true;}
+   settings.PanelTransparency=PanelAppearance.Normalize(settings.PanelTransparency);
+  }
+ }
  public class Achievement {public string ApiName, Name, Detail, Icon, IconGray; public bool Done,Hidden,HiddenKnown;public long UnlockTime;}
  // Track only explicitly reported Steam player states. First observation of
  // each API name is a baseline, not an unlock; successful prior unlocks
@@ -435,6 +486,16 @@ namespace AeroGuide {
    }}catch{}
    return 0;
   }
+  internal static string ReadRunningAppId(){
+   foreach(string path in new[]{@"Software\Valve\Steam",@"Software\Valve\Steam\ActiveProcess"}){
+    try{using(RegistryKey r=Registry.CurrentUser.OpenSubKey(path)){
+     object raw=r==null?null:r.GetValue("RunningAppID");
+     string value=raw is int?unchecked((uint)(int)raw).ToString(CultureInfo.InvariantCulture):Convert.ToString(raw,CultureInfo.InvariantCulture);
+     string id=GameLaunchState.Normalize(value);if(id!="")return id;
+    }}catch{}
+   }
+   return "";
+  }
   public static string DetectSteamId(){
    try{using(RegistryKey r=Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam\ActiveProcess")){
     if(r!=null){object raw=r.GetValue("ActiveUser");uint id=raw is int?unchecked((uint)(int)raw):Convert.ToUInt32(raw);if(id!=0)return (76561197960265728UL+id).ToString(CultureInfo.InvariantCulture);}
@@ -473,14 +534,13 @@ namespace AeroGuide {
     }catch{}
    }}catch{}}
    s.Games=games.Values.OrderBy(g=>g.Name,StringComparer.CurrentCultureIgnoreCase).ToList();
-   string reg=ReadReg(@"Software\Valve\Steam","RunningAppID");if(reg==""||reg=="0")reg=ReadReg(@"Software\Valve\Steam\ActiveProcess","RunningAppID");
-   if(reg!=""&&reg!="0"&&games.ContainsKey(reg))s.Running=reg;
+   // Process fallback only; the UI observes Steam registry separately.
    // Prefer the foreground game executable, then a running game folder. Read-only OS process metadata.
    int foreground=0;try{GetWindowThreadProcessId(GetForegroundWindow(),out foreground);}catch{}
    string match="";foreach(Process p in Process.GetProcesses()){
     try{string path=ImagePath(p.Id);if(String.IsNullOrEmpty(path))continue;
      Game g=s.Games.FirstOrDefault(q=>q.Folder!=""&&path.StartsWith(q.Folder+"\\",StringComparison.OrdinalIgnoreCase));
-     if(g!=null){if(p.Id==foreground)s.Running=g.Id;if(match=="")match=g.Id;}
+     if(g!=null){if(!s.RunningGames.Contains(g.Id))s.RunningGames.Add(g.Id);if(p.Id==foreground)s.Running=g.Id;if(match=="")match=g.Id;}
     }catch{}finally{p.Dispose();}
    }
    if(s.Running=="")s.Running=match;
@@ -1884,6 +1944,7 @@ namespace AeroGuide {
     if(focus!=""){if(wheelCollectionIsLibrary)libraryWheelFocusId=focus;else overviewWheelFocusId=focus;}
     focus=library?libraryWheelFocusId:overviewWheelFocusId;
    }
+   if(!library&&settings.AutoFollow&&settings.Selected==running&&!wheelGames.Any(g=>g.Id==running)&&list.Any(g=>g.Id==running))focus=running;
    if(String.IsNullOrWhiteSpace(focus))focus=settings.Selected;
    wheelDragging=false;Capture=false;wheelCollectionIsLibrary=library;wheelGames=list;
    int index=wheelGames.FindIndex(g=>g.Id==focus);
@@ -2115,7 +2176,7 @@ namespace AeroGuide {
    bool complete=wheelFrame.Render(pixels,frame=>{
     frame.ScaleTransform(2f,2f);frame.TranslateTransform(-stage.X,-stage.Y);
     Rect(frame,Mix(bg,cyan,0.045f),stage.X,stage.Y,stage.Width,stage.Height,8);
-    ArtworkPocket(frame,backdrop,stage.X,stage.Y,stage.Width,stage.Height,dim);
+    ArtworkPocket(frame,backdrop,stage.X,stage.Y,stage.Width,stage.Height,dim,LibraryWheel);
     using(Pen rail=new Pen(Mix(border,cyan,0.25f),1.2f))frame.DrawArc(rail,arc.X,arc.Y,arc.Width,arc.Height,180,180);
     GraphicsState state=frame.Save();frame.SetClip(clip,CombineMode.Intersect);
     foreach(WheelCase c in VisibleCases())DrawWheelCase(frame,c);
@@ -2126,9 +2187,12 @@ namespace AeroGuide {
    if(ready!=null)g.DrawImage(ready,stage,new RectangleF(0,0,ready.Width,ready.Height),GraphicsUnit.Pixel);
   }
   void PaintWheel(Graphics g){
-   Panel(g,868,64,396,250);DrawLabel(g,"GAME CASES",882,73,176);TextAt(g,wheelGames.Count+" installed",1065,72,184,23,11,muted,true,true);
-   if(wheelGames.Count==0){TextAt(g,"No installed Steam games found",882,125,368,42,18,white,true,true);TextAt(g,"Open Steam, rescan your library, or choose a saved profile.",892,169,348,47,13,muted,false,true,true);ArtworkPocket(g,SceneImage,882,219,368,47,0.22f);DrawButton(g,"Open library",882,273,368,29,()=>SetTab("Library"),true);return;}
-   PaintCaseShelf(g,new RectangleF(882,96,368,137),new RectangleF(915,97,302,136),SceneImage,0.36f,new RectangleF(914,194,306,47));
+   Panel(g,868,64,396,250);
+   if(wheelGames.Count==0){DrawLabel(g,"GAME CASES",882,73,176);TextAt(g,"No installed Steam games found",882,125,368,42,18,white,true,true);TextAt(g,"Open Steam, rescan your library, or choose a saved profile.",892,169,348,47,13,muted,false,true,true);ArtworkPocket(g,SceneImage,882,219,368,47,0.22f);DrawButton(g,"Open library",882,273,368,29,()=>SetTab("Library"),true);return;}
+   PaintCaseShelf(g,new RectangleF(882,70,368,163),new RectangleF(915,97,302,136),SceneImage,0.12f,new RectangleF(914,194,306,47));
+   // Art extends behind the shelf heading; retain a readable heading and count.
+   Rect(g,Color.FromArgb(202,bg),886,72,360,22,5);
+   DrawLabel(g,"GAME CASES",892,73,176);TextAt(g,wheelGames.Count+" installed",1065,72,177,23,11,muted,true,true);
    HitBox(WheelTouchArea,SelectWheelGame);
    DrawButton(g,"‹",884,142,28,42,()=>MoveWheel(-1));DrawButton(g,"›",1220,142,28,42,()=>MoveWheel(1));
    Game focused=WheelFocus;
@@ -2199,11 +2263,8 @@ namespace AeroGuide {
   bool guideBusy=false,guideExpanded=false,guideReady=false;
   string guideMessage="Enable the embedded YouTube browser to search and watch game guides here.",guideUrl="",guideFailure="";
   static readonly string YouTubeHome="https://www.youtube.com/";
-  string lastAutoGuideId="";DateTime lastAutoGuideAt=DateTime.MinValue;
   void AutoGameGuide(string id){
    if(!settings.AutoGuide||String.IsNullOrWhiteSpace(id))return;
-   if(lastAutoGuideId==id&&(DateTime.UtcNow-lastAutoGuideAt).TotalSeconds<15)return;
-   lastAutoGuideId=id;lastAutoGuideAt=DateTime.UtcNow;
    string title=NameFor(id);string url=GuideSearchUrl(title+" guide");
    if(guideReady){GuideNavigate(url);status="YouTube guides for "+title;}
    else {guideUrl=url;if(!guideBusy)guideMessage="Game detected: "+title+". Enable YouTube to open its guide search automatically.";}
@@ -2211,7 +2272,7 @@ namespace AeroGuide {
   }
   void ToggleAutoGuide(){
    settings.AutoGuide=!settings.AutoGuide;Save();
-   if(settings.AutoGuide&&running!=""){lastAutoGuideId="";AutoGameGuide(running);}
+   if(settings.AutoGuide&&running!="")AutoGameGuide(running);
    Invalidate();
   }
   // Guide URL construction is deliberately independent of browser state.
@@ -2777,7 +2838,7 @@ namespace AeroGuide {
   }
 
   Color bg=ColorTranslator.FromHtml(ThemePalette.DefaultHex),panel=ColorTranslator.FromHtml("#131D29"),border=ColorTranslator.FromHtml("#263747");
-  readonly Color muted=ColorTranslator.FromHtml("#9BAFBE"),white=ColorTranslator.FromHtml("#F1F7FA"),gold=ColorTranslator.FromHtml("#F2C172"),green=ColorTranslator.FromHtml("#74E2A5");
+  Color muted{get{return PanelAppearance.Muted(settings.PanelTransparency);}} readonly Color white=ColorTranslator.FromHtml("#F1F7FA"),gold=ColorTranslator.FromHtml("#F2C172"),green=ColorTranslator.FromHtml("#74E2A5");
   Color cyan=ColorTranslator.FromHtml("#64E4EB");
   readonly System.Windows.Forms.Timer celebrationTimer=new System.Windows.Forms.Timer();
   readonly Stopwatch celebrationClock=new Stopwatch();
@@ -3002,9 +3063,15 @@ namespace AeroGuide {
   }
   ScanResult scan=new ScanResult(); bool scanning=false,full=true,closing=false;string tab="Overview",status="Scanning Steam...",key="",search="";string running="";
   int libPage=0,achPage=0;DateTime lastScan=DateTime.MinValue,lastTick=DateTime.Now,sessionStart=DateTime.Now,lastSave=DateTime.Now;
-  LiveData live=null; string liveName="";DateTime lastLive=DateTime.MinValue;float scale=1,ox=0,oy=0;bool busyAch=false;
+  LiveData live=null; string liveName="";DateTime lastLive=DateTime.MinValue;float scale=1,ox=0,oy=0;
+  readonly HashSet<string> achievementSyncing=new HashSet<string>();
+  bool busyAch{get{return achievementSyncing.Contains(settings.Selected??"");}}
+  readonly GameLaunchState launchState=new GameLaunchState();
+  readonly Stopwatch launchClock=Stopwatch.StartNew();
+  readonly System.Windows.Forms.Timer launchTimer=new System.Windows.Forms.Timer();
+  bool scanQueued;string pendingLaunchId="";
   public Dashboard(bool installedLaunch=false,bool installedUpdate=false){
-   ServicePointManager.DefaultConnectionLimit=12;ApplyBackgroundTheme();startup=new StartupSequence(settings.StartupLogoEnabled,installedLaunch&&settings.Celebrations,installedUpdate);
+   ServicePointManager.DefaultConnectionLimit=12;GameLaunchState.Migrate(settings);ApplyBackgroundTheme();startup=new StartupSequence(settings.StartupLogoEnabled,installedLaunch&&settings.Celebrations,installedUpdate);
    Text="AeroGuide v"+ReleaseUpdater.Current+" | Steam companion";FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;BackColor=bg;ForeColor=white;DoubleBuffered=true;KeyPreview=true;TopMost=settings.Topmost;
    SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.UserPaint|ControlStyles.ResizeRedraw,true);
    try{if(File.Exists(Store.KeyPath))key=Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(Store.KeyPath),null,DataProtectionScope.CurrentUser));}catch{key="";}
@@ -3019,7 +3086,7 @@ namespace AeroGuide {
    wheelTimer.Interval=25;wheelTimer.Tick+=WheelAnimation;wheelTimer.Start();
    storeFadeTimer.Interval=16;storeFadeTimer.Tick+=StoreFadeTick;
    KeyDown+=(s,e)=>{if(StartupOverlay){AdvanceStartup();e.Handled=true;return;}if(guideView!=null&&guideView.ContainsFocus||storeView!=null&&storeView.ContainsFocus)return;if(e.KeyCode==Keys.F11){ToggleFull();e.Handled=true;}if(e.KeyCode==Keys.Escape){if(StoreActive)ToggleLibraryStore();else if(!storeFadeTimer.Enabled){if(full)ToggleFull();else Close();}e.Handled=true;}};
-   tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{InitEdgeTray();BeginStartup();StartScan();localAchievementTimer.Start();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>{GuideLayout();StoreLayout();};FormClosing+=(s,e)=>{if(installingUpdate){if(updateCancel!=null)updateCancel.Cancel();e.Cancel=true;updateMessage="Canceling update…";Invalidate();return;}closing=true;localAchievementTimer.Stop();localAchievementTimer.Dispose();achievementTimer.Stop();achievementTimer.Dispose();celebrationTimer.Stop();celebrationTimer.Dispose();padTimer.Stop();padTimer.Dispose();ExitPadBrowser();tick.Stop();wheelTimer.Stop();StopStoreFade();storeFadeTimer.Dispose();Save();wheelFrame.Dispose();wheelCovers.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(storeView!=null){try{storeView.Dispose();}catch{}storeView=null;}storeCore=null;if(panorama!=null){panorama.Dispose();panorama=null;}ClearPocketRasters();ClearLibraryTiles();foreach(Artwork a in artCache.Values)a.Dispose();};
+   launchTimer.Interval=250;launchTimer.Tick+=(s,e)=>ObserveLaunch(true);tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{InitEdgeTray();BeginStartup();ObserveLaunch(false);StartScan();launchTimer.Start();localAchievementTimer.Start();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>{GuideLayout();StoreLayout();};FormClosing+=(s,e)=>{if(installingUpdate){if(updateCancel!=null)updateCancel.Cancel();e.Cancel=true;updateMessage="Canceling update…";Invalidate();return;}closing=true;launchTimer.Stop();launchTimer.Dispose();localAchievementTimer.Stop();localAchievementTimer.Dispose();achievementTimer.Stop();achievementTimer.Dispose();celebrationTimer.Stop();celebrationTimer.Dispose();padTimer.Stop();padTimer.Dispose();ExitPadBrowser();tick.Stop();wheelTimer.Stop();StopStoreFade();storeFadeTimer.Dispose();Save();wheelFrame.Dispose();wheelCovers.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(storeView!=null){try{storeView.Dispose();}catch{}storeView=null;}storeCore=null;if(panorama!=null){panorama.Dispose();panorama=null;}ClearPocketRasters();ClearLibraryTiles();foreach(Artwork a in artCache.Values)a.Dispose();};
   }
   void SelectDisplay(){
    Screen[] screens=Screen.AllScreens;Screen screen=screens.FirstOrDefault(s=>s.DeviceName==settings.Display);
@@ -3038,15 +3105,66 @@ namespace AeroGuide {
   Profile Current {get{return ProfileFor(settings.Selected);}}
   string NameFor(string id){Game g=scan.Games.FirstOrDefault(x=>x.Id==id);if(g!=null)return g.Name;if(ownedById.TryGetValue(id??"",out g))return g.Name;Profile p;return settings.Profiles.TryGetValue(id??"",out p)&&p!=null&&!String.IsNullOrWhiteSpace(p.Name)?p.Name:"No game selected";}
   bool SteamId(string id){return Regex.IsMatch(id??"",@"^\d{1,10}$");}
-  void Choose(string id,bool pin){string previous=settings.Selected;settings.Selected=id;if(pin)settings.AutoFollow=false;achPage=overviewAchPage=0;live=null;liveName="";lastLive=DateTime.MinValue;ProfileFor(id);if(previous!=id){localAchievementReader=null;ClearAchievementCelebration();attempts.Remove(id);}FocusWheel(id);EnsureArtwork();MaybeSync(false);Save();Invalidate();}
+  void Choose(string id,bool pin){
+   string previous=settings.Selected;settings.Selected=id;
+   // Browsing a different game no longer disables auto-follow for future launches.
+   achPage=overviewAchPage=0;live=null;liveName="";lastLive=DateTime.MinValue;ProfileFor(id);
+   if(previous!=id){localAchievementReader=null;ClearAchievementCelebration();attempts.Remove(id);}
+   FocusWheel(id);EnsureArtwork();MaybeSync(false);ReadLive();LocalAchievementTick(this,EventArgs.Empty);Save();Invalidate();
+  }
+  bool ModalOpen(){return Application.OpenForms.Cast<Form>().Any(f=>f!=this&&f.Modal);}
+  void ToggleAutoFollow(){
+   settings.AutoFollow=!settings.AutoFollow;
+   if(settings.AutoFollow&&running!=""){pendingLaunchId=running;ApplyPendingLaunch();}
+   else pendingLaunchId="";
+   Save();Invalidate();
+  }
+  void ApplyPendingLaunch(){
+   if(pendingLaunchId==""||ModalOpen())return;
+   string id=pendingLaunchId;pendingLaunchId="";
+   if(!settings.AutoFollow||id!=running)return;
+   attempts.Remove(id);Choose(id,false);
+   overviewWheelFocusId=id;
+   if(!wheelCollectionIsLibrary){
+    int index=wheelGames.FindIndex(g=>g.Id==id);
+    if(index>=0){wheelDragging=false;Capture=false;wheelPosition=wheelTarget=index;caseOpenMotion.Reset();wheelHits.Clear();wheelFrame.Dispose();ResetWheelIdle();}
+   }
+   EnsureWheelImages();EnsureWheelDescription();EnsureWheelReview();Invalidate();
+  }
+  void ApplyRunning(bool launched){
+   string old=running;running=launchState.ActiveId;
+   if(old!=running||launched){
+    sessionStart=DateTime.Now;
+    if(old!=""&&old!=running)attempts.Remove(old);
+    if(launched&&running!=""){
+     if(settings.AutoFollow)pendingLaunchId=running;
+     AutoGameGuide(running);
+     status="Detected Steam game: "+NameFor(running);
+    }else if(running=="")pendingLaunchId="";
+    Invalidate();
+   }
+   ApplyPendingLaunch();
+  }
+  void ObserveLaunch(bool requestScan){
+   if(closing)return;
+   string id=Steam.ReadRunningAppId();int revision=launchState.Revision;
+   bool known=id!=""&&(scan.Games.Any(g=>g.Id==id)||ownedById.ContainsKey(id));
+   bool launched=launchState.ObserveRegistry(id,known,launchClock.ElapsedMilliseconds);
+   ApplyRunning(launched);
+   if(requestScan&&revision!=launchState.Revision){if(scanning)scanQueued=true;else StartScan();}
+  }
   void StartScan(){
-   if(scanning)return;scanning=true;lastScan=DateTime.Now;
+   if(scanning||closing)return;scanning=true;lastScan=DateTime.Now;int revision=launchState.Revision;
    ThreadPool.QueueUserWorkItem(_=>{ScanResult r;try{r=Steam.Scan();}catch{r=new ScanResult();}
-    if(closing)return;try{BeginInvoke((Action)(()=>{scan=r;scanning=false;string old=running;running=r.Running;RefreshWheelGames();
-     if(old!=running){sessionStart=DateTime.Now;if(old==settings.Selected&&old!="")attempts.Remove(old);if(running!=""){FocusWheel(running);AutoGameGuide(running);}}
-     if(settings.AutoFollow&&running!=""&&settings.Selected!=running&&!Application.OpenForms.Cast<Form>().Any(f=>f!=this&&f.Modal))Choose(running,false);
-     if(String.IsNullOrEmpty(settings.Selected)&&r.Games.Count>0&&!Application.OpenForms.Cast<Form>().Any(f=>f!=this&&f.Modal))Choose(r.Games[0].Id,false);
-     if(old==running||running=="")status=r.Root==""?"Steam not found · add a title manually":r.Games.Count+" installed Steam titles found";EnsureArtwork();MaybeSync(false);EnsureWheelImages();Invalidate();
+    if(closing)return;try{BeginInvoke((Action)(()=>{
+     if(closing)return;
+     scan=r;scanning=false;RefreshWheelGames();ObserveLaunch(false);
+     bool launched=launchState.ObserveProcesses(r.RunningGames,r.Running,revision,launchClock.ElapsedMilliseconds);
+     ApplyRunning(launched);
+     if(String.IsNullOrEmpty(settings.Selected)&&r.Games.Count>0&&!ModalOpen())Choose(r.Games[0].Id,false);
+     if(running=="")status=r.Root==""?"Steam not found · add a title manually":r.Games.Count+" installed Steam titles found";
+     EnsureArtwork();MaybeSync(false);EnsureWheelImages();Invalidate();
+     if(scanQueued||revision!=launchState.Revision){scanQueued=false;StartScan();}
     }));}catch{}
    });
   }
@@ -3056,7 +3174,7 @@ namespace AeroGuide {
    if(settings.AutoUpdate&&DateTime.UtcNow>=nextUpdateCheck)CheckForUpdate(false);
    DateTime now=DateTime.Now;int secs=(int)Math.Max(0,Math.Min(5,(now-lastTick).TotalSeconds));lastTick=now;
    if(running!=""&&secs>0){Profile p=ProfileFor(running);if(p!=null)p.TrackedSeconds+=secs;}
-   if((now-lastScan).TotalSeconds>=5)StartScan();
+   if((now-lastScan).TotalSeconds>=(launchState.RegistryId==""?3:5))StartScan();
    if((now-lastSave).TotalSeconds>=30)Save(); 
    if((now-lastLive).TotalSeconds>=3)ReadLive();MaybeSync(false);EnsureArtwork();EnsureWheelImages();if(WheelShown&&wheelIdleVisible){EnsureWheelDescription();EnsureWheelReview();}Invalidate();
   }
@@ -3094,7 +3212,7 @@ namespace AeroGuide {
   }
   void Panel(Graphics g,float x,float y,float w,float h){
    RectangleF frame=CompactPanelLayout.Frame(x,y,w,h);
-   Rect(g,Color.FromArgb(SceneImage==null?255:207,Mix(panel,cyan,0.035f)),frame.X,frame.Y,frame.Width,frame.Height,6);
+   Rect(g,Color.FromArgb(PanelAppearance.Alpha(settings.PanelTransparency),Mix(panel,cyan,0.035f)),frame.X,frame.Y,frame.Width,frame.Height,6);
    HairlineOutline(g,Mix(border,cyan,0.22f),frame,6);
   }
   void DrawLabel(Graphics g,string t,float x,float y,float w){TextAt(g,t,x,y,w,20,11,muted,true);}
@@ -3141,7 +3259,15 @@ namespace AeroGuide {
     if(on){Rect(g,Mix(panel,cyan,0.15f),tx,12,w,32,6);Fill(g,cyan,tx+9,41,w-18,2);}
     TextAt(g,t,tx,12,w,32,13,on?cyan:muted,true,true);HitBox(new RectangleF(tx,12,w,32),()=>SetTab(tt));tx+=w+5;}
    bool active=running!=""&&settings.Selected==running;
-   Rect(g,active?green:gold,634,24,8,8,4);TextAt(g,active?"GAME RUNNING":settings.AutoFollow?"AUTO FOLLOW":"PINNED GAME",648,13,122,31,11,active?green:gold,true);HitBox(new RectangleF(634,12,137,32),()=>{settings.AutoFollow=!settings.AutoFollow;if(settings.AutoFollow&&running!="")Choose(running,false);Save();});
+   Rect(g,active?green:gold,634,24,8,8,4);TextAt(g,active?"GAME RUNNING":settings.AutoFollow?(running!=""?"NEXT LAUNCH":"AUTO FOLLOW"):"PINNED GAME",648,13,122,31,11,active?green:gold,true);HitBox(new RectangleF(634,12,137,32),ToggleAutoFollow);
+   // A wide, game-specific header image adds art without taking space away from the panels.
+   if(tab=="Overview"&&SceneImage!=null){
+    ArtworkPocket(g,SceneImage,772,3,492,49,0.17f,false);
+    using(var shade=new LinearGradientBrush(new RectangleF(772,3,492,49),Color.FromArgb(218,bg),Color.FromArgb(35,bg),0f)){
+     shade.InterpolationColors=new ColorBlend(){Positions=new[]{0f,0.12f,0.63f,1f},Colors=new[]{Color.FromArgb(228,bg),Color.FromArgb(209,bg),Color.FromArgb(185,bg),Color.FromArgb(35,bg)}};
+     g.FillRectangle(shade,772,3,492,49);
+    }
+   }
    Artwork headerArt=CurrentArt;bool hasCover=headerArt!=null&&headerArt.Cover!=null;if(hasCover)PaintArt(g,headerArt.Cover,773,6,28,42,false);TextAt(g,NameFor(settings.Selected),hasCover?807:776,9,hasCover?303:334,37,19,white,true);
    DrawButton(g,full?"Window":"Fullscreen",1115,12,95,32,ToggleFull);DrawButton(g,"×",1220,12,43,32,Close);
    Line(g,border,16,54,1264,54);
@@ -3388,7 +3514,7 @@ namespace AeroGuide {
    DrawButton(g,"Search",742,77,100,34,()=>{string value=Prompt("Search library","Game name or App ID",search,false);if(value!=null)SetLibrarySearch(value);});
    DrawButton(g,"Add game",848,77,112,34,AddGame,true);
    DrawButton(g,settings.LibraryAllGames&&!SteamAccountConnected?"Connect Steam":settings.LibraryAllGames?"Refresh":"Rescan",966,77,124,34,RefreshLibrary,settings.LibraryAllGames&&!SteamAccountConnected);
-   DrawButton(g,settings.AutoFollow?"Auto-follow: ON":"Auto-follow: OFF",1096,77,153,34,()=>{settings.AutoFollow=!settings.AutoFollow;if(settings.AutoFollow&&running!="")Choose(running,false);Save();},settings.AutoFollow);
+   DrawButton(g,settings.AutoFollow?"Auto-follow: ON":"Auto-follow: OFF",1096,77,153,34,ToggleAutoFollow,settings.AutoFollow);
    List<Game> list=settings.LibraryCases?wheelGames:LibraryGames();
    libPage=Math.Max(0,Math.Min(libPage,Math.Max(0,(list.Count-1)/10)));
    string count=list.Count.ToString("N0")+" games"+(search==""?"":"  ·  Filter: "+search);
@@ -3432,6 +3558,10 @@ namespace AeroGuide {
    DrawButton(g,"‹ Previous",960,271,135,31,()=>{achPage=Math.Max(0,achPage-1);});DrawButton(g,"Next ›",1104,271,145,31,()=>{achPage++;});
    PaintAchievementCelebration(g);
   }
+  void ChangePanelTransparency(int value){
+   int normalized=PanelAppearance.Normalize(value);if(normalized==settings.PanelTransparency)return;
+   settings.PanelTransparency=normalized;Save();Invalidate();
+  }
   void PaintThemes(Graphics g){
    Panel(g,16,64,722,250);Panel(g,750,64,514,250);
    DrawLabel(g,"BACKGROUND FADE",30,76,450);DrawButton(g,settings.StartupLogoEnabled?"Startup logo: ON":"Startup logo: OFF",544,69,179,24,()=>{settings.StartupLogoEnabled=!settings.StartupLogoEnabled;Save();Invalidate();},settings.StartupLogoEnabled);
@@ -3448,14 +3578,29 @@ namespace AeroGuide {
    }
    DrawLabel(g,"COLOR GRADE  ·  HDR-STYLE SDR",392,237,320);
    DrawButton(g,"Custom color…",30,258,172,34,PickBackgroundTheme,true);
-   DrawButton(g,"Restore default",208,258,173,34,()=>ChangeBackgroundTheme(ThemePalette.DefaultHex));
+   DrawButton(g,"Restore default",208,258,173,34,()=>{ChangeBackgroundTheme(ThemePalette.DefaultHex);ChangePanelTransparency(PanelAppearance.DefaultTransparency);});
    for(int i=0;i<3;i++){int level=i;DrawButton(g,VividColor.Name(level),392+111*i,258,105,34,()=>ChangeVivid(level),settings.VividLevel==level);}
    DrawLabel(g,"LIVE PREVIEW",764,76,260);DrawButton(g,settings.Celebrations?"Update confetti: ON":"Update confetti: OFF",1080,69,169,24,()=>{settings.Celebrations=!settings.Celebrations;Save();Invalidate();},settings.Celebrations);
-   RectangleF preview=new RectangleF(764,96,486,137);
+   RectangleF preview=new RectangleF(764,96,486,100);
    Rect(g,bg,preview.X,preview.Y,preview.Width,preview.Height,6);
    EnsurePanorama();
    if(panorama!=null){GraphicsState saved=g.Save();using(GraphicsPath path=Round(preview.X,preview.Y,preview.Width,preview.Height,6)){g.SetClip(path,CombineMode.Intersect);g.DrawImage(panorama,preview);}g.Restore(saved);}
+   // Sample the actual artwork with the same fill used by every dashboard panel.
+   Rect(g,Color.FromArgb(PanelAppearance.Alpha(settings.PanelTransparency),Mix(panel,cyan,0.035f)),778,107,220,78,5);
+   HairlineOutline(g,Mix(border,cyan,0.22f),new RectangleF(778,107,220,78),5);
+   TextAt(g,NameFor(settings.Selected),790,115,196,26,15,white,true);
+   TextAt(g,"Panel preview",790,142,196,20,12,muted);Bar(g,790,169,194,3,5,cyan);
    Outline(g,Mix(border,cyan,0.26f),preview.X,preview.Y,preview.Width,preview.Height,6);
+   DrawLabel(g,"PANEL TRANSPARENCY",764,205,155);
+   DrawButton(g,"−",926,201,34,29,()=>ChangePanelTransparency(settings.PanelTransparency-5));
+   const float trackX=972,trackWidth=176;
+   Rect(g,Mix(panel,white,0.13f),trackX,213,trackWidth,5,2);
+   float position=trackX+trackWidth*settings.PanelTransparency/PanelAppearance.MaxTransparency;
+   if(position>trackX)Rect(g,cyan,trackX,213,position-trackX,5,2);
+   Rect(g,white,position-5,208,10,15,4);
+   for(int i=0;i<=4;i++){int value=i*10;float center=trackX+trackWidth*i/4;float left=Math.Max(trackX-9,center-22),right=Math.Min(trackX+trackWidth+9,center+22);HitBox(new RectangleF(left,201,right-left,29),()=>ChangePanelTransparency(value));}
+   TextAt(g,settings.PanelTransparency+"%",1160,201,43,29,13,white,true,true);
+   DrawButton(g,"+",1215,201,34,29,()=>ChangePanelTransparency(settings.PanelTransparency+5));
    Color chosen=ThemePalette.Choice(settings.ThemeColor);
    Rect(g,chosen,765,239,24,19,3);Outline(g,Mix(bg,white,0.45f),765,239,24,19,3);
    TextAt(g,settings.ThemeColor+"  ·  Fade tone "+ThemePalette.Hex(bg),797,236,453,24,12,white,true);
@@ -3472,7 +3617,7 @@ namespace AeroGuide {
    DrawButton(g,"iCUE shortcut",434,71,170,27,()=>ConfigureEdgeShortcut());
    TextAt(g,"Display: "+settings.Display,30,101,380,29,16,white,true);DrawButton(g,"Choose display",434,101,170,29,ChooseDisplay,true);
    TextAt(g,"Keep dashboard above other windows",30,136,360,28,14,white);DrawButton(g,settings.Topmost?"ON":"OFF",434,136,170,28,()=>{settings.Topmost=!settings.Topmost;TopMost=!widgetHandoff&&settings.Topmost;Save();},settings.Topmost);
-   TextAt(g,"Follow the running Steam game",30,169,360,28,14,white);DrawButton(g,settings.AutoFollow?"ON":"OFF",434,169,170,28,()=>{settings.AutoFollow=!settings.AutoFollow;if(settings.AutoFollow&&running!="")Choose(running,false);Save();},settings.AutoFollow);
+   TextAt(g,"Follow the running Steam game",30,169,360,28,14,white);DrawButton(g,settings.AutoFollow?"ON":"OFF",434,169,170,28,ToggleAutoFollow,settings.AutoFollow);
    TextAt(g,"Hide secret achievement spoilers",30,202,360,28,14,white);DrawButton(g,settings.SpoilerSafe?"ON":"OFF",434,202,170,28,()=>{settings.SpoilerSafe=!settings.SpoilerSafe;Save();},settings.SpoilerSafe);
    TextAt(g,"Controller navigation (XInput)",30,235,380,28,14,white);DrawButton(g,settings.ControllerEnabled?(padConnected?"ON · Connected":"ON"):"OFF",434,235,170,28,TogglePad,settings.ControllerEnabled);
    DrawButton(g,"Open data folder",30,273,220,28,()=>{Directory.CreateDirectory(Store.Root);Open(Store.Root);});
@@ -3527,7 +3672,7 @@ namespace AeroGuide {
    else Open("https://steamcommunity.com/stats/"+settings.Selected+"/achievements/");
   }
   void ForgetKey(){
-   accountGeneration++;key="";ClearOwnedLibrary();try{if(File.Exists(Store.KeyPath))File.Delete(Store.KeyPath);}catch{MessageBox.Show(this,"Could not remove the encrypted key file. Delete steam-key.dpapi from your AeroGuide data folder to forget it permanently.");}attempts.Clear();achievementStatus.Clear();achievements.Clear();ResetLocalAchievements();schemas.Clear();achievementUnlocks.Clear();ClearAchievementCelebration();Save();status="Steam API key and session achievement data cleared.";Invalidate();
+   accountGeneration++;achievementSyncing.Clear();key="";ClearOwnedLibrary();try{if(File.Exists(Store.KeyPath))File.Delete(Store.KeyPath);}catch{MessageBox.Show(this,"Could not remove the encrypted key file. Delete steam-key.dpapi from your AeroGuide data folder to forget it permanently.");}attempts.Clear();achievementStatus.Clear();achievements.Clear();ResetLocalAchievements();schemas.Clear();achievementUnlocks.Clear();ClearAchievementCelebration();Save();status="Steam API key and session achievement data cleared.";Invalidate();
   }
   void AccountSetup(){
    string suggested=String.IsNullOrWhiteSpace(settings.SteamID)?Steam.DetectSteamId():settings.SteamID;
@@ -3536,7 +3681,7 @@ namespace AeroGuide {
    string k=Prompt("Steam Web API key","Your own personal key from steamcommunity.com/dev/apikey. This is not your Steam password.",key,false,true);if(k==null)return;
    k=k.Trim();
    if(k!=""&&!Regex.IsMatch(k,@"^[A-Fa-f0-9]{32}$")){MessageBox.Show(this,"Enter a 32-character hexadecimal Steam Web API key.");return;}
-   accountGeneration++;attempts.Clear();achievementStatus.Clear();achievements.Clear();ResetLocalAchievements();schemas.Clear();achievementUnlocks.Clear();ClearAchievementCelebration();
+   accountGeneration++;achievementSyncing.Clear();attempts.Clear();achievementStatus.Clear();achievements.Clear();ResetLocalAchievements();schemas.Clear();achievementUnlocks.Clear();ClearAchievementCelebration();
    settings.SteamID=id;key=k;ClearOwnedLibrary();try{if(File.Exists(Store.KeyPath))File.Delete(Store.KeyPath);}catch{MessageBox.Show(this,"Could not remove the old encrypted key file. Check your AeroGuide data folder.");}
    if(key!=""&&MessageBox.Show(this,"Remember this key on this Windows account? It will be encrypted with Windows Data Protection. Choose No to keep it only until AeroGuide closes.","Remember Steam connection",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes){
     try{Directory.CreateDirectory(Store.Root);File.WriteAllBytes(Store.KeyPath,ProtectedData.Protect(Encoding.UTF8.GetBytes(key),null,DataProtectionScope.CurrentUser));}catch{MessageBox.Show(this,"Could not remember encrypted key. It will only be used in this session.");}
@@ -3571,10 +3716,10 @@ namespace AeroGuide {
    return result;
   }
   void MaybeSync(bool force){
-   string id=settings.Selected??"";if(busyAch||closing||!SteamId(id)||key==""||String.IsNullOrEmpty(settings.SteamID))return;
+   string id=settings.Selected??"";if(achievementSyncing.Contains(id)||achievementSyncing.Count>=3||closing||!SteamId(id)||key==""||String.IsNullOrEmpty(settings.SteamID))return;
    DateTime last;int cadence=AchievementUnlockTracker.Cadence(running==id,AchievementPanelVisible);
    if(!force&&attempts.TryGetValue(id,out last)&&(DateTime.UtcNow-last).TotalSeconds<cadence)return;
-   attempts[id]=DateTime.UtcNow;string k=key,sid=settings.SteamID;int generation=accountGeneration;busyAch=true;achievementStatus[id]="Syncing Steam…";Invalidate();
+   attempts[id]=DateTime.UtcNow;string k=key,sid=settings.SteamID;int generation=accountGeneration;achievementSyncing.Add(id);achievementStatus[id]="Syncing Steam…";Invalidate();
    Dictionary<string,Achievement> knownSchema;schemas.TryGetValue(id,out knownSchema);
    ThreadPool.QueueUserWorkItem(_=>{
     List<Achievement> result=null,reported=null;string msg="";var schema=knownSchema;
@@ -3605,7 +3750,7 @@ namespace AeroGuide {
      msg=result.Count==0?"Steam returned no achievements.":"Synced "+DateTime.Now.ToString("h:mm tt")+" • "+result.Count(x=>!x.Done)+" remaining";
     }catch{result=null;reported=null;msg="Couldn't sync Steam. Check key, game details privacy and game support.";}
     if(closing)return;
-    try{BeginInvoke((Action)(()=>{busyAch=false;if(generation!=accountGeneration){MaybeSync(false);return;}
+    try{BeginInvoke((Action)(()=>{if(generation!=accountGeneration){MaybeSync(false);return;}achievementSyncing.Remove(id);
      if(result!=null){
       cloudAchievements[id]=result;if(schema!=null)schemas[id]=schema;
       List<Achievement> merged=MergeAchievementView(id);
