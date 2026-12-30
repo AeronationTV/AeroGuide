@@ -109,9 +109,9 @@ namespace AeroGuide {
      int motion=0,art=0,gold=0,left=0,right=0,top=0,bottom=0;bool clipped=true,interior=true,restored=true,rows=true;
      var toast=card;toast.Inflate(2,4);
      for(int y=(int)area.Top*2-6;y<area.Bottom*2+6;y++)for(int x=(int)area.Left*2-6;x<area.Right*2+6;x++){
-      Color c=a.GetPixel(x,y),old=normal.GetPixel(x,y);float xx=x/2f,yy=y/2f;bool changed=c.ToArgb()!=old.ToArgb();
+      Color c=a.GetPixel(x,y),before=normal.GetPixel(x,y);float xx=x/2f,yy=y/2f;bool changed=c.ToArgb()!=before.ToArgb();
       if(c.ToArgb()!=b.GetPixel(x,y).ToArgb())motion++;
-      if(ended.GetPixel(x,y).ToArgb()!=old.ToArgb())restored=false;
+      if(ended.GetPixel(x,y).ToArgb()!=before.ToArgb())restored=false;
       if(changed){
        if(!area.Contains(xx,yy))clipped=false;
        float l=xx-area.Left,r=area.Right-xx,t=yy-area.Top,bt=area.Bottom-yy;
