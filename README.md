@@ -1,4 +1,4 @@
-# AeroGuide v5.5.4 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.5.5 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
@@ -6,9 +6,9 @@
 
 AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed for the 2560 × 720 EDGE display.
 
-## Achievement celebrations (v5.5.4)
+## Achievement edge lighting (v5.5.5)
 
-When a previously locked Steam achievement is newly reported as unlocked, the achievement panel briefly displays its name and real icon (or a checkmark while art is unavailable), a gold highlight, and a local confetti burst. The 3.4-second celebration works in Overview and Achievements, groups simultaneous unlocks and returns to the list automatically. The first successful sync establishes a silent baseline, duplicates and stale responses cannot replay it, and switching games or accounts clears the presentation. Hidden panels can hold a pending celebration briefly without switching tabs automatically. Themes → Confetti disables the decorative particles while retaining the achievement notice. Steam is polled about every 20 seconds while the selected game runs; notification timing depends on Steam's data availability and is not a real-time push event.
+When a previously locked Steam achievement is newly reported as unlocked, all four achievement panel edges light up with a softly animated game-accent and gold color sweep. A compact toast slides into the top of the panel with its name and real icon (or a checkmark while art is unavailable). The 3.4-second animation works in Overview and Achievements, groups simultaneous unlocks, and fades out automatically. The progress bar, achievement rows, filters and control buttons stay visible and usable throughout; the toast temporarily covers only the heading/score area. There is no achievement confetti. The first successful sync establishes a silent baseline, duplicates and stale responses cannot replay it, and switching games or accounts clears the presentation. Hidden panels can hold a pending celebration briefly without switching tabs automatically. Themes → Update confetti controls the separate, existing update-restart confetti; it does not affect achievement edge lighting. Steam is polled about every 20 seconds while the selected game runs; notification timing depends on Steam's data availability and is not a real-time push event.
 
 ## Interactive 3D game cases (v5.5.3)
 

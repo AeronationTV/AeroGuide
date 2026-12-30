@@ -40,7 +40,7 @@ namespace AeroGuide {
  }
  // Trusted update channel: no API key, cookies, arbitrary mirrors or user-supplied URLs.
  static class ReleaseUpdater {
-  public const string Current="5.5.4";
+  public const string Current="5.5.5";
   public const string Repository="AeronationTV/AeroGuide";
   public const string ReleasesPage="https://github.com/"+Repository+"/releases";
   const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
@@ -319,17 +319,27 @@ namespace AeroGuide {
   }
   internal void Clear(){GameId=null;Earned=null;startedAt=-1;}
  }
+ // Edge lighting uses only the existing panel bounds and game accent. The
+ // softly animated rim is clipped to the panel, and a compact header toast
+ // leaves progress bars, achievement rows, filters and buttons untouched.
  static class AchievementCelebrationArt {
-  static readonly Color Gold=Color.FromArgb(255,209,105), Ink=Color.FromArgb(243,249,251);
+  static readonly Color Gold=Color.FromArgb(255,209,105),Ink=Color.FromArgb(243,249,251);
   static float Clamp(double t){return (float)Math.Max(0,Math.Min(1,t));}
-  internal static RectangleF Card(RectangleF area){
-   float w=Math.Min(530,area.Width-8),h=area.Height-8;
-   return new RectangleF(area.X+(area.Width-w)/2,area.Y+4,w,h);
+  static float Ease(double t){float v=Clamp(t);return v*v*(3-2*v);}
+  internal static float Visibility(double elapsed){return Ease(elapsed/.18)*Ease((AchievementCelebration.Duration-elapsed)/.52);}
+  internal static RectangleF Card(RectangleF panel,double elapsed){
+   float w=Math.Min(468,panel.Width-28);
+   float y=panel.Y+10-8*(1-Ease(elapsed/.32))-3*(1-Ease((AchievementCelebration.Duration-elapsed)/.52));
+   return new RectangleF(panel.X+14,y,w,70);
   }
   static GraphicsPath Round(RectangleF r,float radius){
    var p=new GraphicsPath();float d=radius*2;
    p.AddArc(r.X,r.Y,d,d,180,90);p.AddArc(r.Right-d,r.Y,d,d,270,90);
    p.AddArc(r.Right-d,r.Bottom-d,d,d,0,90);p.AddArc(r.X,r.Bottom-d,d,d,90,90);p.CloseFigure();return p;
+  }
+  static Color Opacity(Color c,float alpha){return Color.FromArgb((int)Math.Round(255*Clamp(alpha)),c);}
+  static Color Blend(Color a,Color b,float t){
+   return Color.FromArgb((int)(a.R*(1-t)+b.R*t),(int)(a.G*(1-t)+b.G*t),(int)(a.B*(1-t)+b.B*t));
   }
   static void Text(Graphics g,string s,RectangleF r,float size,Color color,bool bold,bool wrap=false){
    using(var f=new Font("Segoe UI",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))
@@ -338,55 +348,66 @@ namespace AeroGuide {
     fmt.FormatFlags=wrap?0:StringFormatFlags.NoWrap;g.DrawString(s??"",f,b,r,fmt);
    }
   }
-  internal static void Paint(Graphics g,RectangleF area,Bitmap icon,string name,int earned,Color accent,bool confetti,double elapsed){
-   if(elapsed<0||elapsed>=AchievementCelebration.Duration||area.Width<120||area.Height<45)return;
-   RectangleF card=Card(area);GraphicsState saved=g.Save();
-   try{
-    g.SetClip(area,CombineMode.Intersect);g.SmoothingMode=SmoothingMode.AntiAlias;
-    using(var p=Round(card,8)){
-     using(var bg=new LinearGradientBrush(card,Color.FromArgb(22,42,46),Color.FromArgb(16,25,38),0f))g.FillPath(bg,p);
-     float energy=Clamp(1-elapsed/1.45);
-     using(var outline=new Pen(Color.FromArgb(185+(int)(70*energy),Gold),1.1f+energy*.8f))g.DrawPath(outline,p);
-    }
-    float cx=card.X+40,cy=card.Top+card.Height/2;
-    float settle=Clamp(elapsed/.26), pulse=1+.12f*(float)Math.Sin(settle*Math.PI);
-    float size=Math.Min(46,card.Height-29)*pulse;
-    var badge=new RectangleF(cx-size/2,cy-size/2,size,size);
-    // A few short-lived flecks travel around the icon and outside the card,
-    // never across the name or UI controls. No fullscreen flash.
-    if(confetti){
-     Color[] colors={Gold,accent,Color.FromArgb(111,239,174),Color.FromArgb(244,143,192),Ink};
-     double t=Math.Max(0,elapsed);
-     int alpha=(int)(235*Clamp(t/.06)*Clamp((2.1-t)/.65));
-     if(alpha>0)for(int i=0;i<34;i++){
-      double angle=i*2.39996323, speed=28+(i*19%36);
-      float x=cx+(float)(Math.Cos(angle)*speed*t),y=cy+(float)(Math.Sin(angle)*speed*t+12*t*t);
-      if(i>=22){x=card.Right-15+(float)(Math.Cos(angle)*speed*t);y=cy+(float)(Math.Sin(angle)*speed*t+10*t*t);}
-      bool besideIcon=x<card.X+70,besideRight=x>card.Right-23;
-      if(!besideIcon&&!besideRight&&card.Contains(x,y))continue;
-      GraphicsState piece=g.Save();g.TranslateTransform(x,y);g.RotateTransform((float)(i*39+t*(i%2==0?130:-110)));
-      using(var b=new SolidBrush(Color.FromArgb(alpha,colors[i%colors.Length])))g.FillRectangle(b,-2.2f,-1.35f,4.4f,2.7f);
-      g.Restore(piece);
+  // A directional color sweep travels along the continuous rounded outline.
+  // Broad translucent passes form the inward bloom while the bright core
+  // remains a thin rim; the normal panel border returns after the fade.
+  internal static void EdgeLight(Graphics g,RectangleF panel,Color accent,double elapsed){
+   float fade=Visibility(elapsed);if(fade<=0)return;
+   float pulse=fade*(.84f+.16f*(float)Math.Sin(elapsed*4.7));
+   Color warm=Blend(accent,Gold,.68f),cool=Blend(accent,Ink,.25f),glint=Blend(Gold,Ink,.68f);
+   var rim=panel;rim.Inflate(-1.6f,-1.6f);
+   using(var path=Round(rim,5.8f)){
+    float[] widths={13f,8f,4.5f,2f};
+    float[] strengths={.072f,.15f,.33f,.94f};
+    for(int i=0;i<widths.Length;i++){
+     float a=pulse*strengths[i];
+     using(var gradient=new LinearGradientBrush(panel,Opacity(cool,a),Opacity(cool,a),(float)(elapsed*112-32))){
+      gradient.InterpolationColors=new ColorBlend(){
+       Colors=new[]{Opacity(cool,a),Opacity(warm,a),Opacity(glint,a),Opacity(accent,a),Opacity(cool,a)},
+       Positions=new[]{0f,.30f,.48f,.65f,1f}};
+      using(var pen=new Pen(gradient,widths[i])){pen.LineJoin=LineJoin.Round;g.DrawPath(pen,path);}
      }
     }
-    using(var ring=new Pen(Color.FromArgb((int)(155+95*Clamp(1-elapsed)),Gold),1.6f)){
-     var halo=badge;halo.Inflate(5,5);g.DrawEllipse(ring,halo);
+   }
+  }
+  internal static void Paint(Graphics g,RectangleF panel,Bitmap icon,string name,int earned,Color accent,double elapsed){
+   if(elapsed<0||elapsed>=AchievementCelebration.Duration||panel.Width<180||panel.Height<100)return;
+   float fade=Visibility(elapsed);if(fade<=0)return;
+   RectangleF card=Card(panel,elapsed);GraphicsState saved=g.Save();
+   try{
+    using(var shape=Round(panel,6))g.SetClip(shape,CombineMode.Intersect);
+    g.SmoothingMode=SmoothingMode.AntiAlias;
+    EdgeLight(g,panel,accent,elapsed);
+    // Subtle elevation, not a full-panel overlay. The heading/score area is
+    // temporarily covered, but the progress bar and interactive list stay live.
+    var shadow=card;shadow.Offset(0,2);
+    using(var p=Round(shadow,9))using(var b=new SolidBrush(Opacity(Color.Black,.42f*fade)))g.FillPath(b,p);
+    using(var p=Round(card,9)){
+     Color top=Blend(Color.FromArgb(18,30,40),accent,.12f);
+     using(var bg=new LinearGradientBrush(card,Opacity(top,fade),Opacity(Color.FromArgb(14,22,31),fade),0f))g.FillPath(bg,p);
+     using(var outline=new Pen(Opacity(Blend(accent,Gold,.48f),.86f*fade),1.15f))g.DrawPath(outline,p);
     }
+    float cx=card.X+37,cy=card.Top+card.Height/2;
+    float settle=Clamp(elapsed/.32),size=43+3*(float)Math.Sin(settle*Math.PI);
+    var badge=new RectangleF(cx-size/2,cy-size/2,size,size);
+    using(var ring=new Pen(Opacity(Gold,.9f*fade),1.4f)){var halo=badge;halo.Inflate(3,3);g.DrawEllipse(ring,halo);}
     using(var path=Round(badge,5)){
-     using(var bg=new SolidBrush(Color.FromArgb(30,68,55)))g.FillPath(bg,path);
+     using(var bg=new SolidBrush(Opacity(Color.FromArgb(30,68,55),fade)))g.FillPath(bg,path);
      GraphicsState clipped=g.Save();g.SetClip(path,CombineMode.Intersect);
      if(icon!=null){
       float f=Math.Min(badge.Width/icon.Width,badge.Height/icon.Height);
       var dest=new RectangleF(cx-icon.Width*f/2,cy-icon.Height*f/2,icon.Width*f,icon.Height*f);
-      g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.DrawImage(icon,dest);
-     }else using(var check=new Pen(Gold,3.2f)){check.StartCap=check.EndCap=LineCap.Round;g.DrawLines(check,new[]{new PointF(cx-9,cy),new PointF(cx-2,cy+7),new PointF(cx+11,cy-8)});}
+      g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+      using(var attr=new System.Drawing.Imaging.ImageAttributes()){
+       var m=new System.Drawing.Imaging.ColorMatrix();m.Matrix33=fade;attr.SetColorMatrix(m);
+       g.DrawImage(icon,new[]{new PointF(dest.Left,dest.Top),new PointF(dest.Right,dest.Top),new PointF(dest.Left,dest.Bottom)},new RectangleF(0,0,icon.Width,icon.Height),GraphicsUnit.Pixel,attr);
+      }
+     }else using(var check=new Pen(Opacity(Gold,fade),3.2f)){check.StartCap=check.EndCap=LineCap.Round;g.DrawLines(check,new[]{new PointF(cx-9,cy),new PointF(cx-2,cy+7),new PointF(cx+11,cy-8)});}
      g.Restore(clipped);
     }
-    float tx=card.X+76,tw=card.Right-tx-25;
-    Text(g,earned==1?"ACHIEVEMENT UNLOCKED":earned+" ACHIEVEMENTS UNLOCKED",new RectangleF(tx,card.Y+7,tw,17),11,Gold,true);
-    Text(g,name,new RectangleF(tx,card.Y+24,tw,card.Height-35),card.Width>400?20:17,Ink,true,true);
-    float progress=Clamp(1-elapsed/AchievementCelebration.Duration);
-    using(var line=new SolidBrush(Color.FromArgb(185,Gold)))g.FillRectangle(line,card.X+12,card.Bottom-4,(card.Width-24)*progress,2);
+    float tx=card.X+70,tw=card.Right-tx-12;
+    Text(g,earned==1?"ACHIEVEMENT UNLOCKED":earned+" ACHIEVEMENTS UNLOCKED",new RectangleF(tx,card.Y+7,tw,16),11,Opacity(Gold,fade),true);
+    Text(g,name,new RectangleF(tx,card.Y+23,tw,card.Height-30),card.Width>400?18:16,Opacity(Ink,fade),true,true);
    }finally{g.Restore(saved);}
   }
  }
@@ -2776,16 +2797,14 @@ namespace AeroGuide {
    achievementCelebration.Begin(id,earned,AchievementNow);
    achievementTimer.Start();AchievementAnimationTick(this,EventArgs.Empty);
   }
-  bool PaintAchievementCelebration(Graphics g,RectangleF area){
-   if(!achievementCelebration.Showing||achievementCelebration.GameId!=settings.Selected)return false;
+  void PaintAchievementCelebration(Graphics g){
+   if(!achievementCelebration.Showing||achievementCelebration.GameId!=settings.Selected)return;
    double elapsed=achievementCelebration.Elapsed(AchievementNow);
-   if(elapsed>=AchievementCelebration.Duration)return false;
+   if(elapsed>=AchievementCelebration.Duration)return;
    List<Achievement> earned=achievementCelebration.Earned;
    Achievement first=earned[0];string name=AchievementTitle(first);
    if(earned.Count>1)name+="  + "+(earned.Count-1)+" more";
-   if(area.Width>600)ArtworkPocket(g,SceneImage,area.X,area.Y,area.Width,area.Height,0.35f);
-   AchievementCelebrationArt.Paint(g,area,GetAchievementIcon(first),name,earned.Count,cyan,settings.Celebrations,elapsed);
-   return true;
+   AchievementCelebrationArt.Paint(g,AchievementPanelArea,GetAchievementIcon(first),name,earned.Count,cyan,elapsed);
   }
   readonly Dictionary<string,string> achievementStatus=new Dictionary<string,string>();
   readonly Dictionary<string,DateTime> attempts=new Dictionary<string,DateTime>();
@@ -3112,7 +3131,7 @@ namespace AeroGuide {
    Bar(g,30,146,364,done,a.Count,cyan);
    string small=st??(remaining+" remaining");TextAt(g,small,30,154,364,19,10,muted);
    if(a.Count==0){TextAt(g,"Steam returned no achievements for this title.",30,175,364,35,14,muted,false,true,true);ArtworkPocket(g,SceneImage,30,213,364,51,0.18f);}
-   else if(!PaintAchievementCelebration(g,new RectangleF(30,174,364,90))){
+   else{
     overviewAchPage=Math.Max(0,Math.Min(overviewAchPage,Math.Max(0,(a.Count-1)/3)));
     int shown=Math.Min(3,a.Count-overviewAchPage*3);
     for(int i=0;i<shown;i++)AchievementRow(g,a[overviewAchPage*3+i],30,174+i*31,364,29);
@@ -3120,6 +3139,7 @@ namespace AeroGuide {
    }
    DrawButton(g,"View all",30,274,115,28,()=>SetTab("Achievements"),true);DrawButton(g,"Sync",151,274,82,28,SyncAchievements);
    DrawButton(g,"‹",241,274,70,28,()=>{overviewAchPage=Math.Max(0,overviewAchPage-1);});DrawButton(g,"›",319,274,75,28,()=>{overviewAchPage++;});
+   PaintAchievementCelebration(g);
   }
   void PaintOverview(Graphics g){
    Panel(g,16,64,392,250);PaintOverviewAchievements(g);PaintGuide(g);
@@ -3310,7 +3330,6 @@ namespace AeroGuide {
    Bar(g,30,140,1219,done,all.Count,cyan);
    List<Achievement> a=all.Where(x=>filter=="All"||(filter=="Locked"&&!x.Done)||(filter=="Unlocked"&&x.Done)).ToList();
    achPage=Math.Max(0,Math.Min(achPage,Math.Max(0,(a.Count-1)/8)));
-   if(!PaintAchievementCelebration(g,new RectangleF(30,155,1219,100))){
    for(int i=0;i<8&&i+achPage*8<a.Count;i++){Achievement ac=a[i+achPage*8];float x=30+(i%4)*306,y=155+(i/4)*54;AchievementRow(g,ac,x,y,298,46);}
    int shown=Math.Min(8,Math.Max(0,a.Count-achPage*8));
    if(shown==0){
@@ -3320,9 +3339,9 @@ namespace AeroGuide {
     int occupied=Math.Max(0,Math.Min(4,shown-row*4));int remaining=4-occupied;
     if(remaining>0)ArtworkPocket(g,SceneImage,30+occupied*306,155+row*54,remaining*306-8,46,0.22f);
    }
-   }
    TextAt(g,st??"",30,271,695,28,11,muted);TextAt(g,"Page "+(achPage+1)+" / "+Math.Max(1,(a.Count+7)/8),735,271,210,28,12,muted);
    DrawButton(g,"‹ Previous",960,271,135,31,()=>{achPage=Math.Max(0,achPage-1);});DrawButton(g,"Next ›",1104,271,145,31,()=>{achPage++;});
+   PaintAchievementCelebration(g);
   }
   void PaintThemes(Graphics g){
    Panel(g,16,64,722,250);Panel(g,750,64,514,250);
@@ -3342,7 +3361,7 @@ namespace AeroGuide {
    DrawButton(g,"Custom color…",30,258,172,34,PickBackgroundTheme,true);
    DrawButton(g,"Restore default",208,258,173,34,()=>ChangeBackgroundTheme(ThemePalette.DefaultHex));
    for(int i=0;i<3;i++){int level=i;DrawButton(g,VividColor.Name(level),392+111*i,258,105,34,()=>ChangeVivid(level),settings.VividLevel==level);}
-   DrawLabel(g,"LIVE PREVIEW",764,76,260);DrawButton(g,settings.Celebrations?"Confetti: ON":"Confetti: OFF",1080,69,169,24,()=>{settings.Celebrations=!settings.Celebrations;Save();Invalidate();},settings.Celebrations);
+   DrawLabel(g,"LIVE PREVIEW",764,76,260);DrawButton(g,settings.Celebrations?"Update confetti: ON":"Update confetti: OFF",1080,69,169,24,()=>{settings.Celebrations=!settings.Celebrations;Save();Invalidate();},settings.Celebrations);
    RectangleF preview=new RectangleF(764,96,486,137);
    Rect(g,bg,preview.X,preview.Y,preview.Width,preview.Height,6);
    EnsurePanorama();

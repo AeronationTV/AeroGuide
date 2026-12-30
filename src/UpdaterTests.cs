@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.4"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.5"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -86,25 +86,49 @@ namespace AeroGuide {
    Expect(celebration.Earned.Count==2,"new batch during an animation does not replay the older achievement");
    celebration.Advance("1",true,71);
    Expect(!celebration.Advance("1",false,72),"leaving the visible panel ends a started celebration");
-   Color marker=Color.FromArgb(20,30,40),accent=Color.FromArgb(68,224,242);
-   // Check native GDI+ rendering at the EDGE's actual 2x design scale.
-   foreach(RectangleF area in new[]{new RectangleF(30,174,364,90),new RectangleF(30,155,1219,100)}){
-    using(var icon=new Bitmap(32,32))using(var a=new Bitmap(2560,720))using(var b=new Bitmap(2560,720))using(var quiet=new Bitmap(2560,720)){
+   Color marker=Color.FromArgb(20,30,40),accent=Color.FromArgb(68,224,242),rowColor=Color.FromArgb(43,58,76);
+   Expect(AchievementCelebrationArt.Visibility(0)==0&&AchievementCelebrationArt.Visibility(.35)>.99f&&AchievementCelebrationArt.Visibility(AchievementCelebration.Duration)==0,"edge glow and top notification ease in and fade out without a flash");
+   // The actual achievement panels extend through the compact panel margins.
+   foreach(bool overview in new[]{true,false}){
+    RectangleF area=CompactPanelLayout.Frame(16,64,overview?392:1248,250);
+    RectangleF card=AchievementCelebrationArt.Card(area,.35),entry=AchievementCelebrationArt.Card(area,0);
+    RectangleF bar=new RectangleF(30,overview?146:140,overview?364:1219,6);
+    RectangleF list=new RectangleF(30,overview?174:155,overview?364:1219,overview?90:100);
+    RectangleF footer=new RectangleF(30,271,overview?364:1219,31);
+    Expect(area.Contains(card)&&entry.Y<card.Y&&card.Bottom+2<bar.Top&&!card.IntersectsWith(list)&&!card.IntersectsWith(footer),"achievement toast slides into the top of the panel without obstructing progress or rows");
+    if(!overview)Expect(card.Right<510,"full achievements toast leaves filters and all action buttons unobstructed");
+    using(var icon=new Bitmap(32,32))using(var a=new Bitmap(2560,720))using(var b=new Bitmap(2560,720))using(var normal=new Bitmap(2560,720))using(var ended=new Bitmap(2560,720)){
      using(var g=Graphics.FromImage(icon))g.Clear(Color.FromArgb(207,30,113));
-     using(var g=Graphics.FromImage(a)){g.Clear(marker);g.ScaleTransform(2,2);AchievementCelebrationArt.Paint(g,area,icon,"Explorer of the island",1,accent,true,0.30);}
-     using(var g=Graphics.FromImage(b)){g.Clear(marker);g.ScaleTransform(2,2);AchievementCelebrationArt.Paint(g,area,icon,"Explorer of the island",1,accent,true,1.05);}
-     using(var g=Graphics.FromImage(quiet)){g.Clear(marker);g.ScaleTransform(2,2);AchievementCelebrationArt.Paint(g,area,icon,"Explorer of the island",1,accent,false,0.30);}
-     RectangleF card=AchievementCelebrationArt.Card(area);int motion=0,art=0,gold=0,confetti=0;bool clipped=true;
-     for(int y=(int)area.Top*2-6;y<area.Bottom*2+6;y++)for(int x=(int)area.Left*2-6;x<area.Right*2+6;x++){
-      Color c=a.GetPixel(x,y);
-      if(!area.Contains(x/2f,y/2f)&&c.ToArgb()!=marker.ToArgb())clipped=false;
-      if(c.ToArgb()!=b.GetPixel(x,y).ToArgb())motion++;
-      if(c.ToArgb()!=quiet.GetPixel(x,y).ToArgb())confetti++;
-      if(c.R>175&&c.G<55&&c.B>75&&c.B<150)art++;
-      if(c.R>200&&c.G>140&&c.B<150)gold++;
+     using(var g=Graphics.FromImage(normal)){
+      g.Clear(marker);g.ScaleTransform(2,2);
+      using(var brush=new SolidBrush(rowColor)){g.FillRectangle(brush,bar);g.FillRectangle(brush,list);g.FillRectangle(brush,footer);}
      }
-     Expect(area.Contains(card)&&clipped,"achievement celebration art is clipped to its panel at native EDGE resolution");
-     Expect(art>1000&&gold>150&&motion>100&&confetti>20,"native achievement celebration renders icon, gold accents, moving confetti and supports confetti opt-out");
+     using(var g=Graphics.FromImage(a)){g.DrawImageUnscaled(normal,0,0);g.ScaleTransform(2,2);AchievementCelebrationArt.Paint(g,area,icon,"Explorer of the island",1,accent,.35);}
+     using(var g=Graphics.FromImage(b)){g.DrawImageUnscaled(normal,0,0);g.ScaleTransform(2,2);AchievementCelebrationArt.Paint(g,area,icon,"Explorer of the island",1,accent,1.05);}
+     using(var g=Graphics.FromImage(ended)){g.DrawImageUnscaled(normal,0,0);g.ScaleTransform(2,2);AchievementCelebrationArt.Paint(g,area,icon,"Explorer of the island",1,accent,AchievementCelebration.Duration);}
+     int motion=0,art=0,gold=0,left=0,right=0,top=0,bottom=0;bool clipped=true,interior=true,restored=true,rows=true;
+     var toast=card;toast.Inflate(2,4);
+     for(int y=(int)area.Top*2-6;y<area.Bottom*2+6;y++)for(int x=(int)area.Left*2-6;x<area.Right*2+6;x++){
+      Color c=a.GetPixel(x,y),old=normal.GetPixel(x,y);float xx=x/2f,yy=y/2f;bool changed=c.ToArgb()!=old.ToArgb();
+      if(c.ToArgb()!=b.GetPixel(x,y).ToArgb())motion++;
+      if(ended.GetPixel(x,y).ToArgb()!=old.ToArgb())restored=false;
+      if(changed){
+       if(!area.Contains(xx,yy))clipped=false;
+       float l=xx-area.Left,r=area.Right-xx,t=yy-area.Top,bt=area.Bottom-yy;
+       if(!toast.Contains(xx,yy)&&Math.Min(Math.Min(l,r),Math.Min(t,bt))>9)interior=false;
+       if(l<8&&yy>area.Top+85&&yy<area.Bottom-12)left++;
+       if(r<8&&yy>area.Top+85&&yy<area.Bottom-12)right++;
+       if(t<8&&xx>area.Left+12&&xx<area.Right-12)top++;
+       if(bt<8&&xx>area.Left+12&&xx<area.Right-12)bottom++;
+       if(bar.Contains(xx,yy)||list.Contains(xx,yy)||footer.Contains(xx,yy))rows=false;
+      }
+      if(c.R>175&&c.G<55&&c.B>75&&c.B<150)art++;
+      if(c.R>200&&c.G>140&&c.B<180)gold++;
+     }
+     Expect(clipped&&interior&&rows,"native edge lighting is restricted to panel rim and header toast; rows, progress and controls remain visible");
+     Expect(left>100&&right>100&&top>100&&bottom>100&&motion>100,"actual Windows frame lights all four edges with an animated color sweep");
+     Expect(art>1000&&gold>100,"header toast renders real achievement artwork and bright icon/title accents");
+     Expect(restored,"after animation no glow, notification or stray particles remain");
     }
    }
   }
@@ -500,24 +524,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.5/AeroGuide_v5.5.5_Windows_x64.msi";
-   Version current=new Version("5.5.4");
-   var release=ReleaseUpdater.Parse(Fixture("v5.5.5",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.5.5"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.5.4",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.6/AeroGuide_v5.5.6_Windows_x64.msi";
+   Version current=new Version("5.5.5");
+   var release=ReleaseUpdater.Parse(Fixture("v5.5.6",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.5.6"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.5.5",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.5.5",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.5.5",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.5.5","",url),"missing digest rejected");
-   Reject(Fixture("v5.5.5",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.5.5",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.5.5",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.5.5",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.5.5",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.5.5",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.5.5",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.5.6",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.5.6",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.5.6","",url),"missing digest rejected");
+   Reject(Fixture("v5.5.6",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.5.6",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.5.6",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.5.6",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.5.6",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.5.6",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.5.6",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.5.5",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.5.6",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");
