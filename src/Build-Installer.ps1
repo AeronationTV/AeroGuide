@@ -1,5 +1,6 @@
-# Build a conventional per-user Windows Installer package. There are no custom actions
-# or embedded scripts. Tests run only on the isolated CI runner, never in the app.
+# Build a conventional per-user Windows Installer package. The sole custom
+# action opens the installed executable after interactive success; no embedded
+# scripts or helper executables. Tests run only on the isolated CI runner.
 param([switch]$TestInstall)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -45,6 +46,18 @@ function Get-MsiProperty([string]$file,[string]$name) {
  $view = $db.OpenView($query)
  try { [void]$view.Execute(); $record = $view.Fetch(); if ($null -ne $record) { return ([string]$record.StringData(1)).Trim() } } finally { [void]$view.Close() }
 }
+function Read-MsiRow([string]$file,[string]$query,[int]$columns) {
+ $db = $installer.OpenDatabase($file,0); $view = $db.OpenView($query)
+ try {
+  [void]$view.Execute(); $record = $view.Fetch()
+  if ($null -ne $record) { for($i=1;$i -le $columns;$i++) { [string]$record.StringData($i) } }
+ } finally { [void]$view.Close() }
+}
+$launch = @(Read-MsiRow $msi 'SELECT `Type`, `Source`, `Target` FROM `CustomAction` WHERE `Action` = ''LaunchAeroGuide''' 3)
+$success = @(Read-MsiRow $msi 'SELECT `Condition`, `Sequence` FROM `InstallUISequence` WHERE `Action` = ''LaunchAeroGuide''' 2)
+$execute = @(Read-MsiRow $msi 'SELECT `Action` FROM `InstallExecuteSequence` WHERE `Action` = ''LaunchAeroGuide''' 1)
+if ($launch.Count -ne 3 -or [int]$launch[0] -ne 210 -or $launch[1] -ne 'AppExe' -or $launch[2] -ne '--after-install [WIX_UPGRADE_DETECTED]' -or $success.Count -ne 2 -or $success[0] -ne 'NOT Installed AND NOT REMOVE' -or [int]$success[1] -ne -1 -or $execute.Count -ne 0) { throw "Invalid MSI success-only restart action: $launch ; $success ; $execute" }
+Write-Host 'PASS: native installed-file action runs asynchronously only on interactive MSI success; absent from silent execute sequence.'
 $currentCode = Get-MsiProperty $msi 'ProductCode'
 if ($currentCode -notmatch '^\{[0-9A-Fa-f-]{36}\}$') { throw 'MSI product code missing or invalid' }; Write-Host "Current product: $currentCode"
 if ($TestInstall) {
@@ -74,7 +87,24 @@ if ($TestInstall) {
    Invoke-Msi '/i' $oldMsi (Join-Path $build 'msi-old-install.log')
    Write-Host "Old install state $([InstallerState]::Query($oldCode)); target $target"
    if (!(Test-Path (Join-Path $target 'AeroGuide.exe'))) { throw 'Old per-user installation missing' }
-   Invoke-Msi '/i' $msi (Join-Path $build 'msi-upgrade.log')
+   if (Get-Process -Name AeroGuide -ErrorAction SilentlyContinue) { throw 'Silent install unexpectedly launched AeroGuide' }
+   # Test the real reduced-UI upgrade success path. Wait for MSI itself, not
+   # its process tree, because AeroGuide is intentionally left running.
+   $upgradeLog = Join-Path $build 'msi-upgrade.log'
+   $upgrade = Start-Process -FilePath $msiexec -ArgumentList @('/i',('"' + $msi + '"'),'/qr','/norestart','/L*v',('"' + $upgradeLog + '"')) -PassThru
+   if (!$upgrade.WaitForExit(90000)) { throw 'Interactive MSI upgrade timed out' }
+   if ($upgrade.ExitCode -ne 0) { if(Test-Path $upgradeLog){Get-Content $upgradeLog -Tail 100};throw "Interactive MSI failed ($($upgrade.ExitCode))" }
+   $reopened = $null
+   for($attempt=0;$attempt -lt 40 -and $null -eq $reopened;$attempt++){
+     $reopened = Get-Process -Name AeroGuide -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq (Join-Path $target 'AeroGuide.exe')} | Select-Object -First 1
+     if($null -eq $reopened){Start-Sleep -Milliseconds 250}
+   }
+   if ($null -eq $reopened) {if(Test-Path $upgradeLog){Get-Content $upgradeLog -Tail 100};throw 'MSI succeeded but the installed app did not reopen'}
+   Write-Host "PASS: interactive major upgrade actually reopened the installed AeroGuide process (PID $($reopened.Id))."
+   # Close only the just-installed instance on this disposable runner so
+   # uninstall can proceed. Never run this process management on the user's PC.
+   [void]$reopened.CloseMainWindow()
+   if (!$reopened.WaitForExit(10000)) { $reopened.Kill();$reopened.WaitForExit() }
    Write-Host "New install state $([InstallerState]::Query($currentCode)); predecessor $([InstallerState]::Query($oldCode))"
    foreach ($name in @('AeroGuide.exe','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','WebView2Loader.dll')) {
      if ((Get-FileHash -LiteralPath (Join-Path $target $name)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $out $name)).Hash) { throw "Installed file mismatch: $name" }
@@ -88,6 +118,7 @@ if ($TestInstall) {
    Write-Host 'PASS: real per-user MSI installation, major upgrade, shortcut, payload verification, uninstall, and preserved app data.'
  } finally {
    # Clean only products and the fixture-owned data created on the CI runner.
+   Get-Process -Name AeroGuide -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq (Join-Path $target 'AeroGuide.exe')} | ForEach-Object {try{$_.Kill();$_.WaitForExit()}catch{}}
    if ([InstallerState]::Query($currentCode) -eq 5) { Invoke-Msi '/x' $currentCode (Join-Path $build 'msi-clean-new.log') }
    if ([InstallerState]::Query($oldCode) -eq 5) { Invoke-Msi '/x' $oldCode (Join-Path $build 'msi-clean-old.log') }
    if (Test-Path $marker) { Remove-Item -LiteralPath $marker }

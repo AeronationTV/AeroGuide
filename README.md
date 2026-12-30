@@ -1,10 +1,16 @@
-# AeroGuide v5.5.0 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.5.1 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
 **[Download the latest Windows package](https://github.com/AeronationTV/AeroGuide/releases/latest)** · [View release history](https://github.com/AeronationTV/AeroGuide/releases)
 
 AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed for the 2560 × 720 EDGE display.
+
+## Vivid color and update celebration (v5.5.1)
+
+The CORSAIR XENEON EDGE is an SDR-only, 8-bit display. Themes offers Standard, Vivid (default), and Vivid+ SDR grades for the app's artwork, game cases, achievement icons, library tiles and accent highlights. These are HDR-inspired SDR color adjustments, not native HDR output; the embedded YouTube and Steam Store retain their own native rendering. Bright theme fade colors remain readability-limited.
+
+After an approved interactive MSI installation or upgrade succeeds, Windows Installer launches the installed AeroGuide executable in the user session. A short, animated confetti celebration displays the new version, and can be dismissed by touch, mouse, keyboard or controller, or disabled in Themes. Silent installs, cancellation, failure and uninstall do not launch the application. Neither Windows nor the running game is restarted. If an interactive update is blocked or AeroGuide cannot reopen, use the Start menu.
 
 ## Themes and controller navigation (v5.5.0)
 
@@ -100,7 +106,7 @@ The Intel tab retains game artwork, session time, observed playtime, editable no
 
 ## Manual in-app updates
 
-AeroGuide checks the latest stable release shortly after startup and every six hours when Auto check is enabled. In Settings, select **Check updates** and explicitly approve **Install**. No download or installation starts automatically. The app downloads only the official versioned Windows x64 MSI, restricts redirects to GitHub's known HTTPS release hosts, and checks the published SHA-256, exact size, MSI compound-file header, and read-only Windows Installer product identity, version, upgrade code and per-user scope. The download can be canceled. The app calls Windows Attachment Services to enforce normal attachment policy and security scanning; if blocked or canceled, it does not launch the installer. No silent install, custom update launcher, security bypass, or self-replacement is used. Windows Installer displays its normal prompts, AeroGuide closes, and the user reopens AeroGuide from Start afterward. Installed releases use the same MSI UpgradeCode; Windows Installer handles major upgrades and rejects downgrades. The one-time transition from older ZIP builds requires installing the new MSI; old portable files are not overwritten. The user data folder and running Steam game are not changed.
+AeroGuide checks the latest stable release shortly after startup and every six hours when Auto check is enabled. In Settings, select **Check updates** and explicitly approve **Install**. No download or installation starts automatically. The app downloads only the official versioned Windows x64 MSI, restricts redirects to GitHub's known HTTPS release hosts, and checks the published SHA-256, exact size, MSI compound-file header, and read-only Windows Installer product identity, version, upgrade code and per-user scope. The download can be canceled. The app calls Windows Attachment Services to enforce normal attachment policy and security scanning; if blocked or canceled, it does not launch the installer. No silent install, custom update launcher, security bypass, or self-replacement is used. Windows Installer displays its normal prompts, AeroGuide closes, and the installed AeroGuide is relaunched after successful interactive completion by the MSI's standard type-18 installed-file action. If the system suppresses the installer UI or the launch fails, reopen the app from Start. Installed releases use the same MSI UpgradeCode; Windows Installer handles major upgrades and rejects downgrades. The one-time transition from older ZIP builds requires installing the new MSI; old portable files are not overwritten. The user data folder and running Steam game are not changed.
 
 ## Security and distribution
 
@@ -108,7 +114,7 @@ Version 5.3.0 removed the legacy native launcher from the distributed applicatio
 
 ## Publish another release
 
-Maintain version.txt, ReleaseUpdater.Current in src/AeroGuide.cs, assembly metadata in src/AssemblyInfo.cs, and the manifest's application version. Commit to main. GitHub Actions verifies Microsoft's signed NuGet package, compiles the app directly on a Windows runner, builds a standard per-user MSI with WiX, tests installer identity/integrity plus real installation, upgrade, and uninstall, validates the package and checksums, scans with Defender when available, and refuses publication if that scan reports a release-file detection. The workflow publishes a Windows MSI, complete portable ZIP, SHA256SUMS.txt and BUILD_VERIFICATION.txt; it never overwrites existing published assets. For a correction, bump the version. No token is built into the app.
+Maintain version.txt, ReleaseUpdater.Current in src/AeroGuide.cs, assembly metadata in src/AssemblyInfo.cs, and the manifest's application version. Commit to main. GitHub Actions verifies Microsoft's signed NuGet package, compiles the app directly on a Windows runner, builds a standard per-user MSI with WiX, tests installer identity/integrity plus real installation, interactive upgrade/relaunch, and uninstall, validates the package and checksums, scans with Defender when available, and refuses publication if that scan reports a release-file detection. The workflow publishes a Windows MSI, complete portable ZIP, SHA256SUMS.txt and BUILD_VERIFICATION.txt; it never overwrites existing published assets. For a correction, bump the version. No token is built into the app.
 
 ## Included brand
 

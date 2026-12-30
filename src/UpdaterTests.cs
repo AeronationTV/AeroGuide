@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.0"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.1"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -50,6 +50,44 @@ namespace AeroGuide {
      }
      Expect(passes,"navigation and footer retain readable contrast");
     }
+   }
+  }
+  static void CheckVividAndCelebration(){
+   var legacy=Store.Json().Deserialize<Settings>("{}");
+   Expect(legacy.VividLevel==1&&legacy.Celebrations,"older settings default to Vivid SDR and installer celebration");
+   legacy.VividLevel=2;legacy.Celebrations=false;
+   var restored=Store.Json().Deserialize<Settings>(Store.Json().Serialize(legacy));
+   Expect(restored.VividLevel==2&&!restored.Celebrations&&VividColor.Normalize(-7)==1,"display mode and celebration preference round-trip safely");
+   Color sample=Color.FromArgb(192,153,100,70);
+   Color standard=VividColor.Grade(sample,0),vivid=VividColor.Grade(sample,1),plus=VividColor.Grade(sample,2);
+   Expect(standard.ToArgb()==sample.ToArgb()&&vivid.A==sample.A&&plus.A==sample.A&&vivid.R-vivid.B>standard.R-standard.B&&plus.R-plus.B>vivid.R-vivid.B,"SDR grade keeps alpha and progressively enhances color separation");
+   using(Bitmap source=new Bitmap(30,30))using(Bitmap rendered=new Bitmap(30,30)){
+    using(Graphics g=Graphics.FromImage(source))g.Clear(Color.FromArgb(153,100,70));
+    using(Graphics g=Graphics.FromImage(rendered))VividColor.Draw(g,source,new RectangleF(0,0,30,30),new RectangleF(0,0,30,30),2);
+    Color expected=VividColor.Grade(Color.FromArgb(153,100,70),2),actual=rendered.GetPixel(15,15);
+    Expect(Math.Abs(actual.R-expected.R)<=3&&Math.Abs(actual.G-expected.G)<=3&&Math.Abs(actual.B-expected.B)<=3,"real GDI+ bitmap grade matches the color matrix");
+   }
+   Color bg=ColorTranslator.FromHtml("#0B1017"),muted=ColorTranslator.FromHtml("#9BAFBE"),white=ColorTranslator.FromHtml("#F1F7FA"),accent=Color.Cyan,panel=ColorTranslator.FromHtml("#131D29");
+   using(Bitmap whiteArt=new Bitmap(256,72)){
+    using(Graphics g=Graphics.FromImage(whiteArt))g.Clear(Color.White);
+    for(int level=0;level<=2;level++)using(Bitmap scene=ArtworkScene.Render(whiteArt,null,bg,accent,false,level)){
+     bool readable=true;
+     for(int x=32;x<2528;x+=88)for(int y=128;y<628;y+=48){
+      Color behind=ArtworkScene.Mix(scene.GetPixel(x,y),ArtworkScene.Mix(panel,accent,0.035f),207f/255f);
+      if(Contrast(muted,behind)<4.5||Contrast(white,behind)<4.5)readable=false;
+     }
+     Expect(readable,"SDR display mode "+VividColor.Name(level)+" retains dashboard contrast over bright artwork");
+    }
+   }
+   Expect(!UpdateCelebration.InstallerLaunch(new string[0])&&!UpdateCelebration.InstallerLaunch(new[]{"--unknown"})&&UpdateCelebration.InstallerLaunch(new[]{"--after-install"}),"confetti is scoped to the explicit successful installer relaunch, not normal launches");
+   Expect(!UpdateCelebration.HasPredecessor(new[]{"--after-install"})&&UpdateCelebration.HasPredecessor(new[]{"--after-install","{3A00871B-BD50-4E92-92D8-AC5A677C922A}"}),"welcome versus major-upgrade celebration is distinguished");
+   var celebration=new UpdateCelebration(42);
+   Expect(celebration.Particles.Count==112&&celebration.Particles.All(p=>p.Alpha(-1)==0&&p.Alpha(UpdateCelebration.Duration)==0),"confetti has a bounded lifetime with no persistent effect");
+   Expect(celebration.Particles.All(p=>p.Position(2).Y>p.Position(1).Y)&&celebration.Particles.Any(p=>p.Alpha(1.5)>0),"confetti particles animate downwards and fade instead of flashing");
+   using(Bitmap frame=new Bitmap(1280,360)){
+    using(Graphics g=Graphics.FromImage(frame)){g.Clear(Color.Black);celebration.Paint(g,1.45);}
+    bool nonBlack=false;for(int x=0;x<1280&&!nonBlack;x+=2)for(int y=0;y<360;y+=2)if(frame.GetPixel(x,y).ToArgb()!=Color.Black.ToArgb()){nonBlack=true;break;}
+    Expect(nonBlack,"confetti renders visible animated particles on a real Windows bitmap");
    }
   }
   static void CheckThemes(){
@@ -310,24 +348,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.1/AeroGuide_v5.5.1_Windows_x64.msi";
-   Version current=new Version("5.5.0");
-   var release=ReleaseUpdater.Parse(Fixture("v5.5.1",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.5.1"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.5.0",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.2/AeroGuide_v5.5.2_Windows_x64.msi";
+   Version current=new Version("5.5.1");
+   var release=ReleaseUpdater.Parse(Fixture("v5.5.2",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.5.2"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.5.1",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.5.1",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.5.1",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.5.1","",url),"missing digest rejected");
-   Reject(Fixture("v5.5.1",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.5.1",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.5.1",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.5.1",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.5.1",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.5.1",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.5.1",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.5.2",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.5.2",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.5.2","",url),"missing digest rejected");
+   Reject(Fixture("v5.5.2",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.5.2",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.5.2",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.5.2",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.5.2",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.5.2",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.5.2",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.5.1",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.5.2",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");
@@ -336,6 +374,7 @@ namespace AeroGuide {
    CheckLibrary();
    CheckWheelStability();
    CheckThemes();
+   CheckVividAndCelebration();
    CheckController();
    CheckOwnedCatalog();
    CheckCompactPanels();

@@ -32,6 +32,14 @@
         <RegistryValue Root="HKCU" Key="Software\AeronationTV\AeroGuide" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </StandardDirectory>
+    <!-- Standard MSI type 18 launch of the already installed application after
+         successful interactive installation only. No script or helper, no
+         launch on cancellation, failure, uninstall or a silent install. -->
+    <CustomAction Id="LaunchAeroGuide" FileRef="AppExe" ExeCommand="--after-install [WIX_UPGRADE_DETECTED]"
+                  Execute="immediate" Return="asyncNoWait" />
+    <InstallUISequence>
+      <Custom Action="LaunchAeroGuide" OnExit="success" Condition="NOT Installed AND NOT REMOVE" />
+    </InstallUISequence>
     <Feature Id="Main" Title="AeroGuide" Level="1">
       <ComponentRef Id="AppFiles" />
       <ComponentRef Id="AppShortcut" />
