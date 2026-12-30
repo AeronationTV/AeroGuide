@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Drawing;
 using System.Security.Cryptography;
 using System.Collections.Generic;
@@ -11,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.4.3"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.4.4"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -120,6 +121,27 @@ namespace AeroGuide {
    Expect(main.vk==0x44&&main.scan==0&&main.flags==0,"ordinary shortcut key retains logical virtual-key input");
    foreach(string invalid in new[]{"","Win+R","Alt+F4","Ctrl+Alt+Delete","Ctrl+Shift+D+E","Ctrl+Shift+F13","Ctrl+Shift+Tab","http://example.com","Ctrl+Ctrl+D","L Ctrl+R Ctrl+D","R Ctrl+L Shift+R Shift+D","R Ctrl+D","L Alt+L Shift+D","X Ctrl+L Shift+D"})
     Expect(!EdgeWidgetShortcut.TryParse(invalid,out chord),"unsupported shortcut rejected: "+invalid);
+   var physicalD=EdgeWidgetShortcut.KeyboardPacket(new EdgeWidgetShortcut.Stroke(0x44,false),0x20);
+   var physicalDUp=EdgeWidgetShortcut.KeyboardPacket(new EdgeWidgetShortcut.Stroke(0x44,true),0x20);
+   Expect(physicalD.vk==0&&physicalD.scan==0x20&&physicalD.flags==8&&physicalDUp.scan==0x20&&physicalDUp.flags==10,"primary key uses matching physical scan code on press and release");
+   Expect(EdgeWidgetShortcut.TryParse("L Ctrl+L Shift+D",out chord),"user's exact left Ctrl + left Shift + D shortcut");
+   var phases=new List<EdgeWidgetShortcut.Stroke[]>();var delays=new List<int>();
+   int accepted=EdgeWidgetShortcut.DispatchTimed(chord,strokes=>{phases.Add(strokes);return strokes.Length;},ms=>delays.Add(ms),()=>true);
+   Expect(accepted==6&&phases.Count==4&&phases[0].Length==2&&phases[0][0].Vk==0xA2&&!phases[0][0].Up&&phases[0][1].Vk==0xA0&&!phases[0][1].Up&&phases[1].Length==1&&phases[1][0].Vk==0x44&&!phases[1][0].Up&&phases[2].Length==1&&phases[2][0].Vk==0x44&&phases[2][0].Up&&phases[3].Length==2&&phases[3][0].Vk==0xA0&&phases[3][0].Up&&phases[3][1].Vk==0xA2&&phases[3][1].Up,"timed dispatch sends one chord with correct press and release phases");
+   Expect(delays.Count==3&&delays[0]==65&&delays[1]==145&&delays[2]==35,"modifiers lead, key hold and release gap are explicit and bounded");
+   phases.Clear();bool rejected=false;
+   try{EdgeWidgetShortcut.DispatchTimed(chord,strokes=>{phases.Add(strokes);return phases.Count==2?0:strokes.Length;},ms=>{},()=>true);}catch(InvalidOperationException){rejected=true;}
+   Expect(rejected&&phases.Count==3&&phases[2].Length==2&&phases[2][0].Vk==0xA0&&phases[2][0].Up&&phases[2][1].Vk==0xA2&&phases[2][1].Up,"if main key is rejected, release only accepted modifiers and never retry");
+   phases.Clear();rejected=false;
+   try{EdgeWidgetShortcut.DispatchTimed(chord,strokes=>{phases.Add(strokes);return phases.Count==1?1:strokes.Length;},ms=>{},()=>true);}catch(InvalidOperationException){rejected=true;}
+   Expect(rejected&&phases.Count==2&&phases[1].Length==1&&phases[1][0].Vk==0xA2&&phases[1][0].Up,"partial modifier press releases only the accepted key");
+   phases.Clear();rejected=false;
+   try{EdgeWidgetShortcut.DispatchTimed(chord,strokes=>{phases.Add(strokes);return strokes.Length;},ms=>{},()=>false);}catch(InvalidOperationException){rejected=true;}
+   Expect(rejected&&phases.Count==2&&phases[1].Length==2&&phases[1][0].Up&&phases[1][1].Up,"foreground change cancels shortcut before main key and releases modifiers");
+   phases.Clear();rejected=false;
+   try{EdgeWidgetShortcut.DispatchTimed(chord,strokes=>{phases.Add(strokes);return phases.Count==3?0:strokes.Length;},ms=>{},()=>true);}catch(InvalidOperationException){rejected=true;}
+   Expect(rejected&&phases.Count==4&&phases[3].Length==3&&phases[3][0].Vk==0x44&&phases[3].All(stroke=>stroke.Up),"failed main key release cleans up all pressed keys without resending the shortcut");
+   Expect(!settings.WidgetFocusICue,"iCUE foreground activation is off by default");
    Expect(IntPtr.Size==8&&EdgeWidgetShortcut.InputSize()==40,"native Windows x64 INPUT ABI size verified without sending keystrokes");
   }
   static int Main(string[] args){
@@ -132,24 +154,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.4.4/AeroGuide_v5.4.4_Windows_x64.msi";
-   Version current=new Version("5.4.3");
-   var release=ReleaseUpdater.Parse(Fixture("v5.4.4",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.4.4"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.4.3",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.4.5/AeroGuide_v5.4.5_Windows_x64.msi";
+   Version current=new Version("5.4.4");
+   var release=ReleaseUpdater.Parse(Fixture("v5.4.5",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.4.5"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.4.4",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.4.4",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.4.4",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.4.4","",url),"missing digest rejected");
-   Reject(Fixture("v5.4.4",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.4.4",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.4.4",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.4.4",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.4.4",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.4.4",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.4.4",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.4.5",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.4.5",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.4.5","",url),"missing digest rejected");
+   Reject(Fixture("v5.4.5",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.4.5",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.4.5",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.4.5",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.4.5",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.4.5",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.4.5",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.4.4",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.4.5",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");

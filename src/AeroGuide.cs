@@ -33,13 +33,13 @@ namespace AeroGuide {
  public class Settings {
   public string Display {get;set;} public bool Topmost {get;set;} public bool AutoFollow {get;set;} public bool AutoGuide {get;set;} public bool AutoUpdate {get;set;} 
   public bool SpoilerSafe {get;set;} public string Selected {get;set;} public string SteamID {get;set;}
-  public string WidgetShortcut {get;set;} public bool WidgetShortcutConfirmed {get;set;}
+  public string WidgetShortcut {get;set;} public bool WidgetShortcutConfirmed {get;set;} public bool WidgetFocusICue {get;set;}
   public Dictionary<string,Profile> Profiles {get;set;}
-  public Settings(){Display="";Topmost=true;AutoFollow=true;AutoGuide=true;AutoUpdate=true;SpoilerSafe=true;Selected="";SteamID="";WidgetShortcut=EdgeWidgetShortcut.Default;WidgetShortcutConfirmed=false;Profiles=new Dictionary<string,Profile>();}
+  public Settings(){Display="";Topmost=true;AutoFollow=true;AutoGuide=true;AutoUpdate=true;SpoilerSafe=true;Selected="";SteamID="";WidgetShortcut=EdgeWidgetShortcut.Default;WidgetShortcutConfirmed=false;WidgetFocusICue=false;Profiles=new Dictionary<string,Profile>();}
  }
  // Trusted update channel: no API key, cookies, arbitrary mirrors or user-supplied URLs.
  static class ReleaseUpdater {
-  public const string Current="5.4.3";
+  public const string Current="5.4.4";
   public const string Repository="AeronationTV/AeroGuide";
   public const string ReleasesPage="https://github.com/"+Repository+"/releases";
   const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
@@ -683,11 +683,19 @@ namespace AeroGuide {
   [StructLayout(LayoutKind.Sequential)]struct NativeInput{public uint type;public InputUnion data;}
   [DllImport("user32.dll",SetLastError=true)]static extern uint SendInput(uint count,NativeInput[] input,int size);
   [DllImport("user32.dll")]static extern short GetAsyncKeyState(int key);
+  [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr window,out uint processId);
+  [DllImport("user32.dll")]static extern IntPtr GetKeyboardLayout(uint threadId);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern uint MapVirtualKeyEx(uint code,uint mapType,IntPtr layout);
+  [DllImport("user32.dll")]static extern bool IsIconic(IntPtr window);
+  [DllImport("user32.dll")]static extern bool ShowWindowAsync(IntPtr window,int command);
+  [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr window);
   internal static int InputSize(){return Marshal.SizeOf(typeof(NativeInput));}
   // Windows scan-code mode specifies the actual modifier location. Right
   // Ctrl and Right Alt use the E0 extended-key flag; Right Shift is distinct.
-  // The final letter/number/function key remains a logical virtual key.
-  internal static KeyInput KeyboardPacket(Stroke stroke){
+  // Map the final logical key to the current foreground keyboard layout once
+  // for the entire chord, with the same scan code for press and release.
+  internal static KeyInput KeyboardPacket(Stroke stroke,uint primaryScan=0){
    ushort scan=0;uint flags=stroke.Up?2u:0u;
    switch(stroke.Vk){
     case 0xA0:scan=0x2A;break; // Left Shift
@@ -697,32 +705,93 @@ namespace AeroGuide {
     case 0xA4:scan=0x38;break; // Left Alt
     case 0xA5:scan=0x38;flags|=1u;break; // Right Alt (E0)
    }
+   if(scan==0&&primaryScan!=0){
+    if(primaryScan>0xffff||(primaryScan&0xff)==0||((primaryScan&0xff00)!=0&&(primaryScan&0xff00)!=0xe000))throw new InvalidOperationException("The chosen key has no supported keyboard scan code.");
+    scan=(ushort)(primaryScan&0xff);if((primaryScan&0xff00)==0xe000)flags|=1u;
+   }
    if(scan!=0)return new KeyInput(){vk=0,scan=scan,flags=flags|8u};
    return new KeyInput(){vk=stroke.Vk,flags=flags};
   }
-  static NativeInput Native(Stroke stroke){
-   return new NativeInput(){type=1,data=new InputUnion(){key=KeyboardPacket(stroke)}};
+  static NativeInput Native(Stroke stroke,uint primaryScan){
+   return new NativeInput(){type=1,data=new InputUnion(){key=KeyboardPacket(stroke,primaryScan)}};
   }
   internal static bool ICueRunning(){
    try{Process[] p=Process.GetProcessesByName("iCUE");try{return p.Length>0;}finally{foreach(Process process in p)process.Dispose();}}catch{return false;}
   }
-  internal static void Send(string configured){
-   Chord chord;if(!TryParse(configured,out chord))throw new InvalidOperationException("Configure the iCUE shortcut first.");
-   // Only inspect the currently held modifiers and this exact shortcut key at
-   // the user's button press. Do not poll or record keyboard input.
-   foreach(int vk in new[]{0x10,0x11,0x12,0x5B,0x5C,(int)chord.Keys.Last()})
-    if((GetAsyncKeyState(vk)&0x8000)!=0)throw new InvalidOperationException("Release the keyboard modifiers and shortcut key, then tap Widgets again.");
-   Stroke[] strokes=Sequence(chord);NativeInput[] input=strokes.Select(Native).ToArray();
-   uint sent=SendInput((uint)input.Length,input,InputSize());
-   if(sent!=(uint)input.Length){
-    // If Windows inserted only part of the sequence, release only our keys
-    // which were actually pressed and not released. Never resend the chord.
-    HashSet<ushort> pressed=new HashSet<ushort>();
-    for(int i=0;i<Math.Min((int)sent,strokes.Length);i++){if(strokes[i].Up)pressed.Remove(strokes[i].Vk);else pressed.Add(strokes[i].Vk);}
-    NativeInput[] releases=chord.Keys.Reverse().Where(k=>pressed.Contains(k)).Select(k=>Native(new Stroke(k,true))).ToArray();
-    if(releases.Length>0)SendInput((uint)releases.Length,releases,InputSize());
-    throw new InvalidOperationException("Windows did not accept the complete shortcut. Use the physical iCUE shortcut instead.");
+  // Optional: use only a running iCUE application's normal main window.
+  // Respect Windows foreground restrictions; no forced activation tricks.
+  internal static void FocusICue(){
+   Process[] processes=Process.GetProcessesByName("iCUE");
+   try{
+    foreach(Process p in processes){
+     IntPtr window=p.MainWindowHandle;
+     if(window==IntPtr.Zero)continue;
+     if(IsIconic(window))ShowWindowAsync(window,9);
+     SetForegroundWindow(window);
+     Thread.Sleep(170);
+     uint id;GetWindowThreadProcessId(GetForegroundWindow(),out id);
+     if(id==(uint)p.Id)return;
+    }
+   }finally{foreach(Process p in processes)p.Dispose();}
+   throw new InvalidOperationException("Windows could not focus iCUE. Open its main window first, or turn off Focus iCUE before sending in AeroGuide Settings.");
+  }
+  // A single physical-style chord, never a repeated shortcut. Short holds let
+  // applications which sample key state observe the modifiers and main key.
+  internal const int ModifierLeadMs=65,KeyHoldMs=145,ReleaseGapMs=35;
+  internal static int DispatchTimed(Chord chord,Func<Stroke[],int> submit,Action<int> delay,Func<bool> stillFocused){
+   Stroke[] sequence=Sequence(chord);int n=chord.Keys.Length,total=0;
+   List<ushort> pressed=new List<ushort>();bool failed=false;
+   Action<Stroke[]> send=strokes=>{
+    int accepted=submit(strokes);
+    if(accepted<0||accepted>strokes.Length)throw new InvalidOperationException("Unexpected Windows keyboard input result.");
+    total+=accepted;
+    foreach(Stroke stroke in strokes.Take(accepted)){
+     if(stroke.Up)pressed.Remove(stroke.Vk);else pressed.Add(stroke.Vk);
+    }
+    if(accepted!=strokes.Length)throw new InvalidOperationException("Windows accepted only "+accepted+" of "+strokes.Length+" keyboard events in a shortcut phase. The shortcut was not retried.");
+   };
+   try{
+    send(sequence.Take(n-1).ToArray());delay(ModifierLeadMs);
+    if(stillFocused!=null&&!stillFocused())throw new InvalidOperationException("The active window changed before the shortcut key. Tap iCUE Widgets again.");
+    send(new[]{sequence[n-1]});delay(KeyHoldMs);
+    send(new[]{sequence[n]});delay(ReleaseGapMs);
+    send(sequence.Skip(n+1).ToArray());
+   }catch{failed=true;throw;}
+   finally{
+    // Release only down events that Windows actually accepted, even if a
+    // later phase was rejected. Never replay a modifier-down or main key-down.
+    if(pressed.Count>0){
+     Stroke[] releases=pressed.AsEnumerable().Reverse().Select(vk=>new Stroke(vk,true)).ToArray();
+     int released=submit(releases);
+     if(released!=releases.Length)throw new InvalidOperationException("Windows did not accept all key releases. Press and release the configured physical keys once if a modifier feels stuck.");
+     if(!failed)throw new InvalidOperationException("Incomplete shortcut sequence.");
+    }
    }
+   return total;
+  }
+  internal static int Send(string configured,bool focusICue){
+   Chord chord;if(!TryParse(configured,out chord))throw new InvalidOperationException("Configure the iCUE shortcut first.");
+   // Only inspect current state of modifiers and this exact key during the
+   // explicit tap. Never install hooks, capture typed text or log input.
+   Action ensureReleased=()=>{
+    foreach(int vk in new[]{0x10,0x11,0x12,0x5B,0x5C,(int)chord.Keys.Last()})
+     if((GetAsyncKeyState(vk)&0x8000)!=0)throw new InvalidOperationException("Release the keyboard modifiers and shortcut key, then tap Widgets again.");
+   };
+   ensureReleased();
+   if(focusICue)FocusICue();
+   ensureReleased();
+   IntPtr foreground=GetForegroundWindow();
+   if(foreground==IntPtr.Zero)throw new InvalidOperationException("No active Windows window. Try the shortcut again.");
+   uint pid;uint thread=GetWindowThreadProcessId(foreground,out pid);
+   if(thread==0)throw new InvalidOperationException("Could not determine the active keyboard layout.");
+   uint scan=MapVirtualKeyEx(chord.Keys.Last(),4,GetKeyboardLayout(thread));
+   if(scan==0)throw new InvalidOperationException("Windows could not map the shortcut key in the active keyboard layout.");
+   // Validate the primary key packet before any modifiers are pressed.
+   KeyboardPacket(new Stroke(chord.Keys.Last(),false),scan);
+   return DispatchTimed(chord,strokes=>{
+    NativeInput[] packets=strokes.Select(stroke=>Native(stroke,scan)).ToArray();
+    return (int)SendInput((uint)packets.Length,packets,InputSize());
+   },ms=>Thread.Sleep(ms),()=>GetForegroundWindow()==foreground);
   }
  }
  class Hit {public RectangleF Rect;public Action Action;public Hit(RectangleF r,Action a){Rect=r;Action=a;}}
@@ -1438,12 +1507,13 @@ namespace AeroGuide {
   ContextMenuStrip edgeTrayMenu;
   System.Windows.Forms.Timer restoreEdgeTimer;
   string widgetReturnDisplay="";
+  string widgetLastResult="No shortcut sent in this session.";
   bool ConfigureEdgeShortcut(){
    EdgeWidgetShortcut.Chord parsed;
    if(!EdgeWidgetShortcut.TryParse(settings.WidgetShortcut,out parsed))EdgeWidgetShortcut.TryParse(EdgeWidgetShortcut.Default,out parsed);
    using(Form f=new Form()){
     f.Text="XENEON EDGE · iCUE display switch";f.StartPosition=FormStartPosition.CenterParent;
-    f.ClientSize=new Size(620,332);f.FormBorderStyle=FormBorderStyle.FixedDialog;f.MaximizeBox=false;f.MinimizeBox=false;
+    f.ClientSize=new Size(620,405);f.FormBorderStyle=FormBorderStyle.FixedDialog;f.MaximizeBox=false;f.MinimizeBox=false;
     f.BackColor=panel;f.ForeColor=white;f.TopMost=TopMost;f.Font=new Font("Segoe UI",11);
     Label title=new Label(){Text="Set your exact iCUE display-mode shortcut",Left=18,Top=14,Width=584,Height=30,ForeColor=white,Font=new Font("Segoe UI",14,FontStyle.Bold)};f.Controls.Add(title);
     Label details=new Label(){Text="In iCUE, select XENEON EDGE → Screen Setup → Switch Display Mode. Match each key's L (left) or R (right) label below. Leave iCUE running.",Left=18,Top=49,Width=584,Height=66,ForeColor=muted};f.Controls.Add(details);
@@ -1458,11 +1528,13 @@ namespace AeroGuide {
      box.Items.AddRange(options[i].Cast<object>().ToArray());box.SelectedItem=selected[i];f.Controls.Add(box);selectors[i]=box;
     }
     Label preview=new Label(){Left=18,Top=187,Width=584,Height=30,ForeColor=white,Font=new Font("Segoe UI",12,FontStyle.Bold)};f.Controls.Add(preview);
-    CheckBox confirm=new CheckBox(){Text="I've configured these exact keys in iCUE.",Left=18,Top=228,Width=584,Height=27,ForeColor=white,AutoSize=false};
+    CheckBox focus=new CheckBox(){Text="Focus the iCUE window before sending (optional)",Left=18,Top=220,Width=584,Height=26,ForeColor=white,AutoSize=false,Checked=settings.WidgetFocusICue};f.Controls.Add(focus);
+    CheckBox confirm=new CheckBox(){Text="I've configured these exact keys in iCUE.",Left=18,Top=250,Width=584,Height=27,ForeColor=white,AutoSize=false};
     confirm.Checked=settings.WidgetShortcutConfirmed;f.Controls.Add(confirm);
-    Button help=DialogButton("Corsair setup guide",18,278,180,34);help.Click+=(sender,args)=>Open(EdgeWidgetShortcut.SetupUrl);f.Controls.Add(help);
-    Button save=DialogButton("Save shortcut",465,278,137,34);save.DialogResult=DialogResult.OK;f.Controls.Add(save);
-    Button cancel=DialogButton("Cancel",333,278,124,34);cancel.DialogResult=DialogResult.Cancel;f.Controls.Add(cancel);
+    Label result=new Label(){Text="Last attempt: "+widgetLastResult,Left=18,Top=286,Width=584,Height=65,ForeColor=muted};f.Controls.Add(result);
+    Button help=DialogButton("Corsair setup guide",18,354,180,34);help.Click+=(sender,args)=>Open(EdgeWidgetShortcut.SetupUrl);f.Controls.Add(help);
+    Button save=DialogButton("Save shortcut",465,354,137,34);save.DialogResult=DialogResult.OK;f.Controls.Add(save);
+    Button cancel=DialogButton("Cancel",333,354,124,34);cancel.DialogResult=DialogResult.Cancel;f.Controls.Add(cancel);
     Func<EdgeWidgetShortcut.Chord> readChord=()=>{
      EdgeWidgetShortcut.Chord value;
      string choice=String.Join("+",selectors.Select(box=>Convert.ToString(box.SelectedItem)).Where(t=>t!="None"));
@@ -1477,7 +1549,7 @@ namespace AeroGuide {
     refresh();f.AcceptButton=save;f.CancelButton=cancel;
     if(f.ShowDialog(this)!=DialogResult.OK||!confirm.Checked)return false;
     EdgeWidgetShortcut.Chord chord=readChord();if(chord==null)return false;
-    settings.WidgetShortcut=chord.Display;settings.WidgetShortcutConfirmed=true;Save();status="iCUE shortcut configured: "+chord.Display;Invalidate();return true;
+    settings.WidgetShortcut=chord.Display;settings.WidgetShortcutConfirmed=true;settings.WidgetFocusICue=focus.Checked;Save();status="iCUE shortcut configured: "+chord.Display;Invalidate();return true;
    }
   }
   void InitEdgeTray(){
@@ -1555,11 +1627,12 @@ namespace AeroGuide {
    // displays its own widgets. Never assume a shortcut dispatch proves mode.
    widgetHandoff=true;TopMost=false;
    try{
-    EdgeWidgetShortcut.Send(chord.Display);
-    status="iCUE shortcut sent · "+chord.Display+" toggles Desktop / Widgets";Invalidate();
+    int accepted=EdgeWidgetShortcut.Send(chord.Display,settings.WidgetFocusICue);
+    widgetLastResult=chord.Display+" · Windows accepted "+accepted+"/"+(chord.Keys.Length*2)+" key events. iCUE mode not confirmed.";
+    status="iCUE shortcut sent · "+chord.Display+" · "+accepted+" events accepted";Invalidate();
     if(returning)ScheduleEdgeReturn();
    }catch(Exception ex){
-    widgetHandoff=previousHandoff;TopMost=wasTop;status="iCUE shortcut not sent";
+    widgetHandoff=previousHandoff;TopMost=wasTop;status="iCUE shortcut not sent";widgetLastResult=ex.Message;
     MessageBox.Show(this,ex.Message,"XENEON EDGE",MessageBoxButtons.OK,MessageBoxIcon.Warning);Invalidate();
    }
   }
