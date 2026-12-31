@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.14"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.15"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -379,6 +379,28 @@ namespace AeroGuide {
    Expect(FullscreenWindowPolicy.CanRaise(true,true,false,true,true,true,true,false),"taskbar repair can run with AeroGuide itself foreground");
    Expect(!FullscreenWindowPolicy.CanRaise(true,false,false,true,true,true,true,false)&&!FullscreenWindowPolicy.CanRaise(true,true,true,true,true,true,true,false)&&!FullscreenWindowPolicy.CanRaise(true,true,false,false,true,true,true,false)&&!FullscreenWindowPolicy.CanRaise(true,true,false,true,true,false,true,false)&&!FullscreenWindowPolicy.CanRaise(true,true,false,true,true,true,true,true)&&!FullscreenWindowPolicy.CanRaise(true,true,false,true,false,false,false,false),"repair respects topmost opt-out, dialogs, no overlap, other foreground apps, Start/Search and unknown foreground");
    Expect((FullscreenWindowPolicy.RaiseFlags&FullscreenWindowPolicy.NoActivate)!=0&&(FullscreenWindowPolicy.RaiseFlags&FullscreenWindowPolicy.NoSize)!=0&&(FullscreenWindowPolicy.RaiseFlags&FullscreenWindowPolicy.NoMove)!=0&&System.Runtime.InteropServices.Marshal.SizeOf(typeof(FullscreenShell.NativeRect))==16,"native z-order repair explicitly avoids activation and bounds changes");
+  }
+  static void CheckSmoothMotion(){
+   Expect(MotionTiming.Smooth(-1)==0&&MotionTiming.Smooth(0)==0&&MotionTiming.Smooth(.5)==.5f&&MotionTiming.Smooth(1)==1&&MotionTiming.Smooth(2)==1,"animation easing stays bounded with smooth endpoints");
+   Expect(MotionTiming.Smooth(.01)<.00002&&1-MotionTiming.Smooth(.99)<.00002,"easing begins and ends without an abrupt velocity change");
+   double a=0,av=0,b=0,bv=0,c=0,cv=0;
+   for(int i=0;i<20;i++)MotionTiming.Settle(ref a,ref av,3,.016);
+   for(int i=0;i<10;i++)MotionTiming.Settle(ref b,ref bv,3,.032);
+   for(int i=0;i<8;i++){MotionTiming.Settle(ref c,ref cv,3,.013);MotionTiming.Settle(ref c,ref cv,3,.027);}
+   Expect(Math.Abs(a-b)<.000001&&Math.Abs(a-c)<.000001&&Math.Abs(av-bv)<.000001&&Math.Abs(av-cv)<.000001,"carousel pose and velocity agree across 60 Hz, 30 Hz and irregular frame pacing");
+   double p=0,v=10;bool monotone=true;
+   for(int i=0;i<100;i++){double old=p;MotionTiming.Settle(ref p,ref v,2,.016);if(p<old||p>2)monotone=false;}
+   Expect(monotone&&p==2&&v==0,"flung carousel settles exactly without overshoot or endless subpixel jitter");
+   p=0;v=0;MotionTiming.Settle(ref p,ref v,2,.08);double before=p;
+   MotionTiming.Settle(ref p,ref v,-2,.016);
+   Expect(Math.Abs(p-before)<.3,"reversing carousel direction preserves continuous position");
+   Expect(MotionTiming.Delta(10)==.12&&MotionTiming.Delta(-1)==0,"long UI stalls and invalid negative frame deltas are bounded");
+   Expect(MotionTiming.Focus(0)==1&&MotionTiming.Focus(.72)==0&&Math.Abs(MotionTiming.Focus(-.4)-MotionTiming.Focus(.4))<.00001,"highlight and shimmer blend continuously on both sides of the wheel");
+   Expect(MotionTiming.Envelope(0,2.8,.22,.24)==0&&MotionTiming.Envelope(1,2.8,.22,.24)==1&&MotionTiming.Envelope(2.8,2.8,.22,.24)==0,"startup and celebration fades share clean endpoints");
+   Expect(MotionTiming.Opacity(Color.FromArgb(120,Color.White),.5f).A==60,"faded text and lighting preserve their original alpha");
+   Expect(MotionTiming.FrameInterval(16,5)==16&&MotionTiming.FrameInterval(16,14)==32&&MotionTiming.FrameInterval(32,28)==48&&MotionTiming.FrameInterval(48,17)==32&&MotionTiming.FrameInterval(32,7)==16,"adaptive scheduler recovers to faster frames when painting becomes cheap");
+   Expect(MotionTiming.FrameInterval(32,11)==32&&MotionTiming.FrameInterval(16,11)==16,"frame budget hysteresis prevents rate oscillation");
+   var track=new AnimationTrack();Expect(!track.Enabled,"logical animation track starts idle");track.Start();Expect(track.Enabled,"logical animation track starts without a separate timer");track.Stop();Expect(!track.Enabled,"logical animation track stops independently");
   }
   static void CheckMotionThemes(){
    var old=Store.Json().Deserialize<Settings>("{}");
@@ -758,24 +780,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.15/AeroGuide_v5.5.15_Windows_x64.msi";
-   Version current=new Version("5.5.14");
-   var release=ReleaseUpdater.Parse(Fixture("v5.5.15",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.5.15"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.5.14",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.16/AeroGuide_v5.5.16_Windows_x64.msi";
+   Version current=new Version("5.5.15");
+   var release=ReleaseUpdater.Parse(Fixture("v5.5.16",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.5.16"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.5.15",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.5.15",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.5.15",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.5.15","",url),"missing digest rejected");
-   Reject(Fixture("v5.5.15",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.5.15",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.5.15",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.5.15",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.5.15",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.5.15",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.5.15",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.5.16",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.5.16",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.5.16","",url),"missing digest rejected");
+   Reject(Fixture("v5.5.16",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.5.16",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.5.16",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.5.16",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.5.16",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.5.16",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.5.16",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.5.15",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.5.16",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");
@@ -786,6 +808,7 @@ namespace AeroGuide {
    CheckPhysicalCases();
    CheckThemes();
    CheckMotionThemes();
+   CheckSmoothMotion();
    CheckFullscreenWindow();
    CheckLaunchRefresh();
    CheckPanelTransparency();

@@ -1,10 +1,14 @@
-# AeroGuide v5.5.14 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.5.15 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
 **[Download the latest Windows package](https://github.com/AeronationTV/AeroGuide/releases/latest)** · [View release history](https://github.com/AeronationTV/AeroGuide/releases)
 
 AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed for the 2560 × 720 EDGE display.
+
+## Smooth motion (v5.5.15)
+
+A single adaptive UI animation scheduler now targets approximately 60 frames per second when rendering fits the frame budget, with slower pacing on busy systems. Motion samples elapsed monotonic time; the installed and full-library case wheels use critically damped inertial settling, smoothly blended highlight/shimmer and fading review details. The existing partial-open lid and disc stay intact. The animated theme backdrop is cached as a lightweight raster; Prismatic and Neon Violet pause when not visible and resume from the same phase. The startup island, update celebration, achievement edge lighting and toast, and Store entry/return use eased fades. Controller, Steam detection and local achievement polling remain independent of animation scheduling; actual frame rate depends on the host, display and Windows compositor. Native WebView2 stays separate and retains its existing browser viewport and navigation position.
 
 ## Fullscreen taskbar recovery (v5.5.14)
 
