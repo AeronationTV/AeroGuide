@@ -1,10 +1,14 @@
-# AeroGuide v5.5.11 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.5.12 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
 **[Download the latest Windows package](https://github.com/AeronationTV/AeroGuide/releases/latest)** · [View release history](https://github.com/AeronationTV/AeroGuide/releases)
 
 AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed for the 2560 × 720 EDGE display.
+
+## Installer restart verification recovery (v5.5.12)
+
+The v5.5.11 Windows Server 2022 run compiled the application, passed all app regression tests and installed the MSI, but did not observe the installed process reopening. This release selects the exact `windows-2025-vs2026` image used by the previously successful v5.5.9 release. The interactive upgrade test permits up to 45 seconds for Windows Installer's asynchronous installed-file action, verifies the exact installed executable path, and records the launch-action trace and relevant application crash events on failure. It does not manually start the application or skip the restart, uninstall, package integrity or Defender checks. The 80–100% borderless-panel feature is unchanged.
 
 ## Release runner recovery (v5.5.11)
 

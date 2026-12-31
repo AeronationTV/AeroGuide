@@ -91,15 +91,49 @@ if ($TestInstall) {
    # Test the real reduced-UI upgrade success path. Wait for MSI itself, not
    # its process tree, because AeroGuide is intentionally left running.
    $upgradeLog = Join-Path $build 'msi-upgrade.log'
+   $upgradeStarted = Get-Date
    $upgrade = Start-Process -FilePath $msiexec -ArgumentList @('/i',('"' + $msi + '"'),'/qr','/norestart','/L*v',('"' + $upgradeLog + '"')) -PassThru
    if (!$upgrade.WaitForExit(90000)) { throw 'Interactive MSI upgrade timed out' }
    if ($upgrade.ExitCode -ne 0) { if(Test-Path $upgradeLog){Get-Content $upgradeLog -Tail 100};throw "Interactive MSI failed ($($upgrade.ExitCode))" }
-   $reopened = $null
-   for($attempt=0;$attempt -lt 40 -and $null -eq $reopened;$attempt++){
-     $reopened = Get-Process -Name AeroGuide -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq (Join-Path $target 'AeroGuide.exe')} | Select-Object -First 1
-     if($null -eq $reopened){Start-Sleep -Milliseconds 250}
+   # The MSI success action is asynchronous. Do not start the application
+   # ourselves: observe only the executable actually reopened by Windows Installer.
+   # Slower hosted machines can take longer to create or expose this process.
+   $installedExe = Join-Path $target 'AeroGuide.exe'
+   function Find-ReopenedApp {
+     foreach ($candidate in @(Get-Process -Name AeroGuide -ErrorAction SilentlyContinue)) {
+       try {
+         $exePath = $candidate.Path
+         if (!$exePath) {
+           $processInfo = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $($candidate.Id)" -ErrorAction SilentlyContinue
+           if ($processInfo) { $exePath = $processInfo.ExecutablePath }
+         }
+         if ($exePath -eq $installedExe -and !$candidate.HasExited) { return $candidate }
+       } catch { }
+     }
+     return $null
    }
-   if ($null -eq $reopened) {if(Test-Path $upgradeLog){Get-Content $upgradeLog -Tail 100};throw 'MSI succeeded but the installed app did not reopen'}
+   $reopened = $null
+   $watch = [Diagnostics.Stopwatch]::StartNew()
+   while ($watch.Elapsed.TotalSeconds -lt 45 -and $null -eq $reopened) {
+     $reopened = Find-ReopenedApp
+     if ($null -eq $reopened) { Start-Sleep -Milliseconds 500 }
+   }
+   $watch.Stop()
+   if (Test-Path $upgradeLog) {
+     Write-Host 'Native MSI success-action trace:'
+     Select-String -LiteralPath $upgradeLog -Pattern 'LaunchAeroGuide|UILevel =|CustomAction.*returned actual error' | ForEach-Object { Write-Host $_.Line }
+   }
+   if ($null -eq $reopened) {
+     Write-Warning 'The upgraded application did not appear at its exact installed path after 45 seconds.'
+     Get-Process -Name AeroGuide -ErrorAction SilentlyContinue | Select-Object Id,SessionId,Path | Format-Table | Out-Host
+     try {
+       Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=$upgradeStarted;Id=1000,1001,1026} -ErrorAction Stop |
+         Where-Object { $_.Message -match 'AeroGuide' } |
+         Select-Object -First 8 TimeCreated,Id,ProviderName,Message | Format-List | Out-Host
+     } catch { Write-Host 'No relevant application crash events available.' }
+     if (Test-Path $upgradeLog) { Get-Content $upgradeLog -Tail 100 }
+     throw 'MSI succeeded but the installed app did not reopen'
+   }
    Write-Host "PASS: interactive major upgrade actually reopened the installed AeroGuide process (PID $($reopened.Id))."
    # Close only the just-installed instance on this disposable runner so
    # uninstall can proceed. Never run this process management on the user's PC.
