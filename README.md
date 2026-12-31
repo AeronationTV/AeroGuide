@@ -1,10 +1,14 @@
-# AeroGuide v5.5.12 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.5.13 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
 **[Download the latest Windows package](https://github.com/AeronationTV/AeroGuide/releases/latest)** · [View release history](https://github.com/AeronationTV/AeroGuide/releases)
 
 AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed for the 2560 × 720 EDGE display.
+
+## Animated UI themes (v5.5.13)
+
+Themes adds **Prismatic**, a slow iridescent wash of cyan, violet, rose and warm highlights, and **Neon Violet**, a near-black dashboard with softly travelling ultraviolet glow. Their animated color accents, panel gradients, controls and thin header/footer rails complement the existing Steam game artwork. The game artwork itself remains cached; the animation draws lightweight native GDI+ light at 10 frames per second, does not alter WebView2 content, and skips full-canvas animation while minimized, hidden, in immersive Store mode or during startup. Select either theme from the existing preset grid; the live preview and Animation ON/PAUSED control let you freeze/resume the style. The last static fade color, animated style, pause state and transparency are saved independently. A static preset or Use static color restores the game-specific accent behavior. Panel transparency still ranges from 0–100%, with outlines hidden at 80% and above. All new motion is local SDR rendering (no HDR output, new image downloads or global system changes).
 
 ## Installer restart verification recovery (v5.5.12)
 

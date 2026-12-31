@@ -33,14 +33,14 @@ namespace AeroGuide {
  public class Settings {
   public string Display {get;set;} public bool Topmost {get;set;} public bool AutoFollow {get;set;} public bool AutoGuide {get;set;} public bool AutoUpdate {get;set;} 
   public bool SpoilerSafe {get;set;} public bool LibraryAllGames {get;set;} public bool LibraryCases {get;set;} public string Selected {get;set;} public string SteamID {get;set;}
-  public int PanelTransparency {get;set;} public bool LaunchFollowMigrated {get;set;} public string ThemeColor {get;set;} public bool ControllerEnabled {get;set;} public int VividLevel {get;set;} public bool Celebrations {get;set;} public bool StartupLogoEnabled {get;set;}
+  public int PanelTransparency {get;set;} public bool LaunchFollowMigrated {get;set;} public string ThemeColor {get;set;} public string AnimatedTheme {get;set;} public bool ThemeMotionEnabled {get;set;} public bool ControllerEnabled {get;set;} public int VividLevel {get;set;} public bool Celebrations {get;set;} public bool StartupLogoEnabled {get;set;}
   public string WidgetShortcut {get;set;} public bool WidgetShortcutConfirmed {get;set;} public bool WidgetFocusICue {get;set;}
   public Dictionary<string,Profile> Profiles {get;set;}
-  public Settings(){PanelTransparency=PanelAppearance.DefaultTransparency;ThemeColor=ThemePalette.DefaultHex;ControllerEnabled=true;VividLevel=1;Celebrations=true;StartupLogoEnabled=true;Display="";Topmost=true;AutoFollow=true;AutoGuide=true;AutoUpdate=true;SpoilerSafe=true;LibraryAllGames=false;LibraryCases=false;Selected="";SteamID="";WidgetShortcut=EdgeWidgetShortcut.Default;WidgetShortcutConfirmed=false;WidgetFocusICue=false;Profiles=new Dictionary<string,Profile>();}
+  public Settings(){AnimatedTheme=MotionTheme.Off;ThemeMotionEnabled=true;PanelTransparency=PanelAppearance.DefaultTransparency;ThemeColor=ThemePalette.DefaultHex;ControllerEnabled=true;VividLevel=1;Celebrations=true;StartupLogoEnabled=true;Display="";Topmost=true;AutoFollow=true;AutoGuide=true;AutoUpdate=true;SpoilerSafe=true;LibraryAllGames=false;LibraryCases=false;Selected="";SteamID="";WidgetShortcut=EdgeWidgetShortcut.Default;WidgetShortcutConfirmed=false;WidgetFocusICue=false;Profiles=new Dictionary<string,Profile>();}
  }
  // Trusted update channel: no API key, cookies, arbitrary mirrors or user-supplied URLs.
  static class ReleaseUpdater {
-  public const string Current="5.5.12";
+  public const string Current="5.5.13";
   public const string Repository="AeronationTV/AeroGuide";
   public const string ReleasesPage="https://github.com/"+Repository+"/releases";
   const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
@@ -625,6 +625,109 @@ namespace AeroGuide {
   internal static Color Adjust(Color c,int channel,int step){
    int[] v={c.R,c.G,c.B};if(channel>=0&&channel<3)v[channel]=Math.Max(0,Math.Min(255,v[channel]+step));
    return Color.FromArgb(v[0],v[1],v[2]);
+  }
+ }
+ // Two optional ambient UI styles. The game art is still the underlying scene;
+ // animated light is a lightweight, bounded native GDI+ overlay.
+ static class MotionTheme {
+  internal const string Off="Off",Prismatic="Prismatic",NeonViolet="NeonViolet";
+  internal const double CycleSeconds=18.0;
+  internal static readonly string[] Modes={Prismatic,NeonViolet};
+  static readonly Color[] Prism={Color.FromArgb(120,237,247),Color.FromArgb(170,155,255),Color.FromArgb(252,157,216),Color.FromArgb(255,208,146),Color.FromArgb(144,237,194)};
+  static readonly Color[] Violet={Color.FromArgb(194,139,255),Color.FromArgb(232,162,255),Color.FromArgb(165,133,255)};
+  internal static string Normalize(string mode){return mode==Prismatic||mode==NeonViolet?mode:Off;}
+  internal static bool Active(string mode){return Normalize(mode)!=Off;}
+  internal static string Name(string mode){return mode==Prismatic?"Prismatic":mode==NeonViolet?"Neon Violet":"Static color";}
+  internal static Color Background(string mode){return mode==NeonViolet?Color.FromArgb(5,3,10):Color.FromArgb(9,13,24);}
+  internal static Color Surface(string mode){return mode==NeonViolet?Color.FromArgb(11,7,19):Color.FromArgb(14,20,33);}
+  internal static Color Border(string mode){return mode==NeonViolet?Color.FromArgb(54,28,79):Color.FromArgb(39,50,76);}
+  internal static Color Button(string mode){return mode==NeonViolet?Color.FromArgb(25,13,42):Color.FromArgb(26,36,53);}
+  internal static double Phase(double seconds){
+   if(Double.IsNaN(seconds)||Double.IsInfinity(seconds))return 0;
+   double p=seconds%CycleSeconds/CycleSeconds;return p<0?p+1:p;
+  }
+  static double Wrap(double p){return p-Math.Floor(p);}
+  internal static Color Accent(string mode,double phase){
+   Color[] colors=mode==NeonViolet?Violet:Prism;
+   double index=Wrap(phase)*colors.Length;int at=(int)index;
+   float t=(float)(index-at);t=t*t*(3-2*t);
+   return ArtworkScene.Mix(colors[at],colors[(at+1)%colors.Length],t);
+  }
+  static Color Alpha(Color c,int alpha){return Color.FromArgb(Math.Max(0,Math.Min(255,alpha)),c);}
+  // A broad translucent light band rotates in design space. Global canvas
+  // coordinates and a frozen phase keep partial panel repaints seamless.
+  static void Band(Graphics g,RectangleF area,float center,float width,float tilt,Color color,int strength){
+   GraphicsState saved=g.Save();
+   try{
+    g.TranslateTransform(area.Left+area.Width*center,area.Top+area.Height/2);
+    g.RotateTransform(tilt);
+    float w=area.Width*width,h=area.Height+area.Width*.65f;
+    RectangleF band=new RectangleF(-w/2,-h,w,h*2);
+    using(var brush=new LinearGradientBrush(band,Alpha(color,0),Alpha(color,0),0f)){
+     brush.InterpolationColors=new ColorBlend(){
+      Positions=new[]{0f,.22f,.50f,.78f,1f},
+      Colors=new[]{Alpha(color,0),Alpha(color,strength/3),Alpha(color,strength),Alpha(color,strength/3),Alpha(color,0)}};
+     g.FillRectangle(brush,band);
+    }
+   }finally{g.Restore(saved);}
+  }
+  internal static void PaintAmbient(Graphics g,RectangleF area,string mode,double phase){
+   if(!Active(mode)||area.Width<=0||area.Height<=0)return;
+   GraphicsState saved=g.Save();
+   try{
+    g.SetClip(area,CombineMode.Intersect);
+    double angle=Wrap(phase)*Math.PI*2;
+    if(mode==Prismatic){
+     // Iridescent cyan, lilac and rose light glide gently through each other.
+     Band(g,area,.18f+(float)(.16*Math.Sin(angle)),.46f,-22f,Color.FromArgb(58,178,227),46);
+     Band(g,area,.53f+(float)(.19*Math.Sin(angle+2.1)),.37f,-22f,Color.FromArgb(164,88,238),55);
+     Band(g,area,.87f+(float)(.14*Math.Sin(angle+4.2)),.35f,-22f,Color.FromArgb(245,106,168),42);
+     Band(g,area,.70f+(float)(.22*Math.Sin(angle+1.3)),.16f,-22f,Color.FromArgb(255,205,143),22);
+    }else{
+     // Near-black with a soft ultraviolet pool and a moving neon-violet highlight.
+     Band(g,area,.63f+(float)(.23*Math.Sin(angle)),.60f,-16f,Color.FromArgb(95,35,168),66);
+     Band(g,area,.39f+(float)(.24*Math.Sin(angle+1.9)),.27f,-16f,Color.FromArgb(158,61,241),43);
+     Band(g,area,.79f+(float)(.20*Math.Cos(angle)),.10f,-16f,Color.FromArgb(192,99,255),26);
+    }
+   }finally{g.Restore(saved);}
+  }
+  // One gradient fill with the requested alpha, never a second overlay on
+  // top of it. Thus even an animated panel is genuinely clear at 100%.
+  internal static void PaintPanel(Graphics g,GraphicsPath path,RectangleF area,string mode,double phase,int transparency){
+   int alpha=PanelAppearance.Alpha(transparency);if(!Active(mode)||alpha==0||area.Width<=0||area.Height<=0)return;
+   double angle=Wrap(phase)*Math.PI*2+area.X/1280.0;
+   float center=.5f+(float)(.27*Math.Sin(angle));
+   Color surface=Surface(mode),highlight=Accent(mode,phase+.12);
+   Color low=ArtworkScene.Mix(surface,highlight,.04f),medium=ArtworkScene.Mix(surface,highlight,.09f);
+   Color high=ArtworkScene.Mix(surface,highlight,mode==NeonViolet ? .19f : .16f);
+   using(var brush=new LinearGradientBrush(area,Alpha(low,alpha),Alpha(low,alpha),15f)){
+    brush.InterpolationColors=new ColorBlend(){Positions=new[]{0f,center-.18f,center,center+.18f,1f},
+     Colors=new[]{Alpha(low,alpha),Alpha(medium,alpha),Alpha(high,alpha),Alpha(medium,alpha),Alpha(low,alpha)}};
+    g.FillPath(brush,path);
+   }
+  }
+  internal static void PaintRail(Graphics g,RectangleF line,string mode,double phase){
+   if(!Active(mode)||line.Width<=0||line.Height<=0)return;
+   using(var b=new LinearGradientBrush(line,Color.Black,Color.Black,0f)){
+    Color[] palette=new Color[7];float[] positions=new float[7];
+    for(int i=0;i<7;i++){
+     positions[i]=i/6f;Color color=Accent(mode,phase+i*.15);
+     palette[i]=Alpha(color,i==0||i==6?95:180);
+    }
+    b.InterpolationColors=new ColorBlend(){Positions=positions,Colors=palette};
+    g.FillRectangle(b,line);
+   }
+  }
+  // Small preset swatches are deliberately more saturated than the main
+  // backdrop; the two new choices remain identifiable even when paused.
+  internal static void PaintSwatch(Graphics g,RectangleF area,string mode,double phase){
+   using(var b=new SolidBrush(Background(mode)))g.FillRectangle(b,area);
+   using(var grad=new LinearGradientBrush(area,Accent(mode,phase),Accent(mode,phase+.55),35f)){
+    grad.InterpolationColors=new ColorBlend(){Positions=new[]{0f,.38f,.68f,1f},
+     Colors=mode==Prismatic?new[]{Accent(mode,phase),Accent(mode,phase+.25),Accent(mode,phase+.55),Accent(mode,phase+.8)}:
+      new[]{Color.FromArgb(5,3,10),Color.FromArgb(28,11,54),Accent(mode,phase),Color.FromArgb(16,5,26)}};
+    g.FillRectangle(grad,area);
+   }
   }
  }
  // The EDGE is an 8-bit SDR screen: these local color grades enhance the
@@ -2413,7 +2516,7 @@ namespace AeroGuide {
   void GuideReload(){if(guideReady&&guideCore!=null)CallMember(guideCore,"Reload");else EnableGuide(true);}
   void GuideExternal(){Open(AllowedGuideUri(guideUrl)?guideUrl:GuideSearchUrl(GameGuideQuery()));}
   void DrawGuideButton(Graphics g,string label,RectangleF r,Action action,bool primary=false,bool icon=false){
-   Rect(g,primary?Mix(panel,cyan,0.15f):ColorTranslator.FromHtml("#1B2A37"),r.X,r.Y,r.Width,r.Height,4);
+   Rect(g,primary?Mix(panel,cyan,0.15f):(AnimatedStyle?MotionTheme.Button(settings.AnimatedTheme):ColorTranslator.FromHtml("#1B2A37")),r.X,r.Y,r.Width,r.Height,4);
    HairlineOutline(g,primary?cyan:border,r,4);
    TextAt(g,label,r.X+2,r.Y,r.Width-4,r.Height,icon?15:11.5f,primary?cyan:white,true,true);
    HitBox(r,action);
@@ -2869,6 +2972,32 @@ namespace AeroGuide {
   Color bg=ColorTranslator.FromHtml(ThemePalette.DefaultHex),panel=ColorTranslator.FromHtml("#131D29"),border=ColorTranslator.FromHtml("#263747");
   Color muted{get{return PanelAppearance.Muted(settings.PanelTransparency);}} readonly Color white=ColorTranslator.FromHtml("#F1F7FA"),gold=ColorTranslator.FromHtml("#F2C172"),green=ColorTranslator.FromHtml("#74E2A5");
   Color cyan=ColorTranslator.FromHtml("#64E4EB");
+  readonly System.Windows.Forms.Timer themeTimer=new System.Windows.Forms.Timer();
+  readonly Stopwatch themeClock=new Stopwatch();
+  double themePhase=0;
+  bool AnimatedStyle{get{return MotionTheme.Active(settings.AnimatedTheme);}}
+  Color SceneAccent{get{return AnimatedStyle?MotionTheme.Accent(settings.AnimatedTheme,0):cyan;}}
+  Color PanelSurface{get{return Mix(panel,cyan,AnimatedStyle ? .105f : .035f);}}
+  void RefreshThemeAccent(){
+   Artwork a=CurrentArt;
+   cyan=AnimatedStyle?MotionTheme.Accent(settings.AnimatedTheme,themePhase):VividColor.Accent(a==null?SteamArtwork.Fallback(settings.Selected??""):a.Accent,settings.VividLevel);
+  }
+  void ConfigureThemeAnimation(){
+   themeClock.Reset();themePhase=0;RefreshThemeAccent();
+   if(AnimatedStyle&&settings.ThemeMotionEnabled&&!closing){themeClock.Start();themeTimer.Start();}
+   else themeTimer.Stop();
+  }
+  void ThemeTick(object sender,EventArgs e){
+   // Native browser content is not repainted/tinted. Pause costly full-canvas
+   // invalidation while hidden, switching to the Store, or showing startup.
+   if(closing||!AnimatedStyle||!settings.ThemeMotionEnabled||!Visible||WindowState==FormWindowState.Minimized||widgetHandoff||StoreActive||StartupOverlay||storeFadeTimer.Enabled||ModalOpen())return;
+   themePhase=MotionTheme.Phase(themeClock.Elapsed.TotalSeconds);RefreshThemeAccent();
+   Invalidate(false);
+  }
+  void PaintThemeDivider(Graphics g,float y){
+   if(AnimatedStyle)MotionTheme.PaintRail(g,new RectangleF(16,y-.7f,1248,1.4f),settings.AnimatedTheme,themePhase);
+   else Line(g,border,16,y,1264,y);
+  }
   readonly System.Windows.Forms.Timer celebrationTimer=new System.Windows.Forms.Timer();
   readonly Stopwatch celebrationClock=new Stopwatch();
   UpdateCelebration confetti;StartupSequence startup;
@@ -2999,17 +3128,18 @@ namespace AeroGuide {
   void ClearPocketRasters(){foreach(Bitmap b in pocketRasters.Values)b.Dispose();pocketRasters.Clear();pocketSources.Clear();}
   Bitmap SceneImage{get{Artwork a=CurrentArt;return a==null?null:ArtworkScene.SceneImage(a.Hero,a.Cover);}}
   void EnsurePanorama(){
-   string id=settings.Selected??"";Artwork a=CurrentArt;
-   if(panorama!=null&&panoramaId==id&&Object.ReferenceEquals(panoramaArt,a)&&panoramaAccent==cyan&&panoramaBackground==bg&&panoramaVivid==settings.VividLevel)return;
+   string id=settings.Selected??"";Artwork a=CurrentArt;Color sceneAccent=SceneAccent;
+   if(panorama!=null&&panoramaId==id&&Object.ReferenceEquals(panoramaArt,a)&&panoramaAccent==sceneAccent&&panoramaBackground==bg&&panoramaVivid==settings.VividLevel)return;
    Bitmap next=null;
-   try{next=ArtworkScene.Render(a==null?null:a.Hero,a==null?null:a.Cover,bg,cyan,settings.ThemeColor!=ThemePalette.DefaultHex,settings.VividLevel);}catch{}
+   try{next=ArtworkScene.Render(a==null?null:a.Hero,a==null?null:a.Cover,bg,sceneAccent,AnimatedStyle?settings.AnimatedTheme==MotionTheme.NeonViolet:settings.ThemeColor!=ThemePalette.DefaultHex,settings.VividLevel);}catch{}
    if(panorama!=null)panorama.Dispose();ClearPocketRasters();
-   panorama=next;panoramaArt=a;panoramaId=id;panoramaAccent=cyan;panoramaBackground=bg;panoramaVivid=settings.VividLevel;
+   panorama=next;panoramaArt=a;panoramaId=id;panoramaAccent=sceneAccent;panoramaBackground=bg;panoramaVivid=settings.VividLevel;
   }
   void PaintBackground(Graphics g,RectangleF area){
    EnsurePanorama();
    if(panorama!=null)g.DrawImage(panorama,area,ArtworkScene.PixelSource(area),GraphicsUnit.Pixel);
-   else {using(var fade=new LinearGradientBrush(new RectangleF(0,0,1280,360),Mix(bg,cyan,0.14f),bg,0f))g.FillRectangle(fade,area);}
+   else {using(var fade=new LinearGradientBrush(new RectangleF(0,0,1280,360),Mix(bg,SceneAccent,0.14f),bg,0f))g.FillRectangle(fade,area);}
+   if(AnimatedStyle)MotionTheme.PaintAmbient(g,new RectangleF(0,0,1280,360),settings.AnimatedTheme,themePhase);
   }
   // Real game art for empty content pockets and the shelf. Every pocket is clipped
   // to its own rounded outline; controls and native WebView2 remain separate.
@@ -3040,17 +3170,33 @@ namespace AeroGuide {
   }
   Color Mix(Color a,Color b,float t){return Color.FromArgb((int)(a.R*(1-t)+b.R*t),(int)(a.G*(1-t)+b.G*t),(int)(a.B*(1-t)+b.B*t));}
   void ApplyBackgroundTheme(){
-   settings.ThemeColor=ThemePalette.Normalize(settings.ThemeColor);settings.VividLevel=VividColor.Normalize(settings.VividLevel);bg=ThemePalette.Fade(settings.ThemeColor);
-   bool custom=settings.ThemeColor!=ThemePalette.DefaultHex;
-   panel=custom?Mix(ColorTranslator.FromHtml("#131D29"),bg,0.45f):ColorTranslator.FromHtml("#131D29");
-   border=custom?Mix(ColorTranslator.FromHtml("#263747"),bg,0.35f):ColorTranslator.FromHtml("#263747");
-   BackColor=bg;
+   settings.ThemeColor=ThemePalette.Normalize(settings.ThemeColor);settings.AnimatedTheme=MotionTheme.Normalize(settings.AnimatedTheme);settings.VividLevel=VividColor.Normalize(settings.VividLevel);
+   if(AnimatedStyle){bg=MotionTheme.Background(settings.AnimatedTheme);panel=MotionTheme.Surface(settings.AnimatedTheme);border=MotionTheme.Border(settings.AnimatedTheme);}
+   else {
+    bg=ThemePalette.Fade(settings.ThemeColor);bool custom=settings.ThemeColor!=ThemePalette.DefaultHex;
+    panel=custom?Mix(ColorTranslator.FromHtml("#131D29"),bg,0.45f):ColorTranslator.FromHtml("#131D29");
+    border=custom?Mix(ColorTranslator.FromHtml("#263747"),bg,0.35f):ColorTranslator.FromHtml("#263747");
+   }
+   BackColor=bg;RefreshThemeAccent();
   }
-  void ChangeBackgroundTheme(string value){
-   string normalized=ThemePalette.Normalize(value);if(settings.ThemeColor==normalized)return;
-   settings.ThemeColor=normalized;ApplyBackgroundTheme();
+  void ApplyThemeChange(){
+   ApplyBackgroundTheme();ConfigureThemeAnimation();
    if(panorama!=null){panorama.Dispose();panorama=null;}
    ClearPocketRasters();ClearLibraryTiles();wheelFrame.Dispose();Save();Invalidate();
+  }
+  void ChangeBackgroundTheme(string value){
+   string normalized=ThemePalette.Normalize(value);if(settings.ThemeColor==normalized&&!AnimatedStyle)return;
+   settings.ThemeColor=normalized;settings.AnimatedTheme=MotionTheme.Off;ApplyThemeChange();
+  }
+  void ChangeMotionTheme(string mode){
+   mode=MotionTheme.Normalize(mode);if(settings.AnimatedTheme==mode)return;
+   settings.AnimatedTheme=mode;ApplyThemeChange();
+  }
+  void ToggleThemeMotion(){
+   settings.ThemeMotionEnabled=!settings.ThemeMotionEnabled;
+   if(settings.ThemeMotionEnabled&&AnimatedStyle){themeClock.Start();themeTimer.Start();}
+   else {themeClock.Stop();themeTimer.Stop();}
+   Save();Invalidate();
   }
   void PickBackgroundTheme(){
    using(ColorDialog dialog=new ColorDialog(){Color=ThemePalette.Choice(settings.ThemeColor),FullOpen=true,AnyColor=true}){
@@ -3060,13 +3206,13 @@ namespace AeroGuide {
   void AdjustBackgroundTheme(int channel,int delta){ChangeBackgroundTheme(ThemePalette.Hex(ThemePalette.Adjust(ThemePalette.Choice(settings.ThemeColor),channel,delta)));}
   void ChangeVivid(int level){
    level=VividColor.Normalize(level);if(settings.VividLevel==level)return;settings.VividLevel=level;
-   Artwork art=CurrentArt;cyan=VividColor.Accent(art==null?SteamArtwork.Fallback(settings.Selected??""):art.Accent,level);
+   RefreshThemeAccent();
    if(panorama!=null){panorama.Dispose();panorama=null;}
    ClearPocketRasters();ClearLibraryTiles();wheelFrame.Dispose();Save();Invalidate();
   }
   void SetTheme(){
-   string id=settings.Selected??"";if(id==artFor&&CurrentArt!=null)return;artFor=id;Artwork a=CurrentArt;
-   cyan=VividColor.Accent(a==null?SteamArtwork.Fallback(id):a.Accent,settings.VividLevel);
+   string id=settings.Selected??"";if(AnimatedStyle){artFor=id;return;}
+   if(id==artFor&&CurrentArt!=null)return;artFor=id;RefreshThemeAccent();
   }
   void EnsureArtwork(){
    string id=settings.Selected??"";SetTheme();Artwork prior;DateTime retry;
@@ -3082,7 +3228,7 @@ namespace AeroGuide {
       if(a.Hero==null&&oldArt.Hero!=null){a.Hero=oldArt.Hero;oldArt.Hero=null;}
       if(a.Cover!=null||a.Hero!=null)a.Accent=SteamArtwork.ChooseAccent(a.Cover??a.Hero,id);oldArt.Dispose();}
      else if(artCache.Count>=10){string old=artCache.Keys.FirstOrDefault(x=>x!=settings.Selected);if(old!=null){artCache[old].Dispose();artCache.Remove(old);}}
-     artRetry[id]=DateTime.UtcNow.AddMinutes(a.Cover==null?1:5);artCache[id]=a;if(settings.Selected==id){cyan=VividColor.Accent(a.Accent,settings.VividLevel);Invalidate();}
+     artRetry[id]=DateTime.UtcNow.AddMinutes(a.Cover==null?1:5);artCache[id]=a;if(settings.Selected==id){RefreshThemeAccent();Invalidate();}
     }));}catch{a.Dispose();}
    });
   }
@@ -3115,7 +3261,7 @@ namespace AeroGuide {
    wheelTimer.Interval=25;wheelTimer.Tick+=WheelAnimation;wheelTimer.Start();
    storeFadeTimer.Interval=16;storeFadeTimer.Tick+=StoreFadeTick;
    KeyDown+=(s,e)=>{if(StartupOverlay){AdvanceStartup();e.Handled=true;return;}if(guideView!=null&&guideView.ContainsFocus||storeView!=null&&storeView.ContainsFocus)return;if(e.KeyCode==Keys.F11){ToggleFull();e.Handled=true;}if(e.KeyCode==Keys.Escape){if(StoreActive)ToggleLibraryStore();else if(!storeFadeTimer.Enabled){if(full)ToggleFull();else Close();}e.Handled=true;}};
-   launchTimer.Interval=250;launchTimer.Tick+=(s,e)=>ObserveLaunch(true);tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{InitEdgeTray();BeginStartup();ObserveLaunch(false);StartScan();launchTimer.Start();localAchievementTimer.Start();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>{GuideLayout();StoreLayout();};FormClosing+=(s,e)=>{if(installingUpdate){if(updateCancel!=null)updateCancel.Cancel();e.Cancel=true;updateMessage="Canceling update…";Invalidate();return;}closing=true;launchTimer.Stop();launchTimer.Dispose();localAchievementTimer.Stop();localAchievementTimer.Dispose();achievementTimer.Stop();achievementTimer.Dispose();celebrationTimer.Stop();celebrationTimer.Dispose();padTimer.Stop();padTimer.Dispose();ExitPadBrowser();tick.Stop();wheelTimer.Stop();StopStoreFade();storeFadeTimer.Dispose();Save();wheelFrame.Dispose();wheelCovers.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(storeView!=null){try{storeView.Dispose();}catch{}storeView=null;}storeCore=null;if(panorama!=null){panorama.Dispose();panorama=null;}ClearPocketRasters();ClearLibraryTiles();foreach(Artwork a in artCache.Values)a.Dispose();};
+   themeTimer.Interval=100;themeTimer.Tick+=ThemeTick;launchTimer.Interval=250;launchTimer.Tick+=(s,e)=>ObserveLaunch(true);tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{InitEdgeTray();BeginStartup();ConfigureThemeAnimation();ObserveLaunch(false);StartScan();launchTimer.Start();localAchievementTimer.Start();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>{GuideLayout();StoreLayout();};FormClosing+=(s,e)=>{if(installingUpdate){if(updateCancel!=null)updateCancel.Cancel();e.Cancel=true;updateMessage="Canceling update…";Invalidate();return;}closing=true;themeTimer.Stop();themeTimer.Dispose();themeClock.Stop();launchTimer.Stop();launchTimer.Dispose();localAchievementTimer.Stop();localAchievementTimer.Dispose();achievementTimer.Stop();achievementTimer.Dispose();celebrationTimer.Stop();celebrationTimer.Dispose();padTimer.Stop();padTimer.Dispose();ExitPadBrowser();tick.Stop();wheelTimer.Stop();StopStoreFade();storeFadeTimer.Dispose();Save();wheelFrame.Dispose();wheelCovers.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(storeView!=null){try{storeView.Dispose();}catch{}storeView=null;}storeCore=null;if(panorama!=null){panorama.Dispose();panorama=null;}ClearPocketRasters();ClearLibraryTiles();foreach(Artwork a in artCache.Values)a.Dispose();};
   }
   void SelectDisplay(){
    Screen[] screens=Screen.AllScreens;Screen screen=screens.FirstOrDefault(s=>s.DeviceName==settings.Display);
@@ -3241,7 +3387,7 @@ namespace AeroGuide {
    }
   }
   void DrawButton(Graphics g,string t,float x,float y,float w,float h,Action a,bool primary=false){
-   Rect(g,primary?Mix(panel,cyan,settings.VividLevel==2?0.19f:settings.VividLevel==1?0.15f:0.12f):ColorTranslator.FromHtml("#1B2A37"),x,y,w,h,6);Outline(g,primary?cyan:border,x,y,w,h,6);
+   Rect(g,primary?Mix(panel,cyan,settings.VividLevel==2?0.19f:settings.VividLevel==1?0.15f:0.12f):(AnimatedStyle?MotionTheme.Button(settings.AnimatedTheme):ColorTranslator.FromHtml("#1B2A37")),x,y,w,h,6);Outline(g,primary?cyan:border,x,y,w,h,6);
    if(primary&&settings.VividLevel>0){using(Pen highlight=new Pen(Color.FromArgb(settings.VividLevel==2?86:52,cyan),1.1f))g.DrawLine(highlight,x+7,y+1,x+w-7,y+1);}
    TextAt(g,t,x+3,y,w-6,h,12,primary?cyan:white,true,true);HitBox(new RectangleF(x,y,w,h),a);
   }
@@ -3254,10 +3400,16 @@ namespace AeroGuide {
    using(GraphicsPath path=Round(frame.X,frame.Y,frame.Width,frame.Height,radius))
     PanelAppearance.DrawBorder(g,color,path,scale,settings.PanelTransparency);
   }
+  void PaintPanelFill(Graphics g,RectangleF frame,float radius){
+   if(AnimatedStyle){
+    using(GraphicsPath path=Round(frame.X,frame.Y,frame.Width,frame.Height,radius))
+     MotionTheme.PaintPanel(g,path,frame,settings.AnimatedTheme,themePhase,settings.PanelTransparency);
+   }else Rect(g,Color.FromArgb(PanelAppearance.Alpha(settings.PanelTransparency),PanelSurface),frame.X,frame.Y,frame.Width,frame.Height,radius);
+  }
   void Panel(Graphics g,float x,float y,float w,float h){
    RectangleF frame=CompactPanelLayout.Frame(x,y,w,h);
-   Rect(g,Color.FromArgb(PanelAppearance.Alpha(settings.PanelTransparency),Mix(panel,cyan,0.035f)),frame.X,frame.Y,frame.Width,frame.Height,6);
-   PanelBorder(g,Mix(border,cyan,0.22f),frame,6);
+   PaintPanelFill(g,frame,6);
+   PanelBorder(g,Mix(border,cyan,AnimatedStyle ? .43f : .22f),frame,6);
   }
   void DrawLabel(Graphics g,string t,float x,float y,float w){TextAt(g,t,x,y,w,20,11,muted,true);}
   void Bar(Graphics g,float x,float y,float w,int done,int total,Color color){Rect(g,ColorTranslator.FromHtml("#20313E"),x,y,w,6,3);if(total>0&&done>0)Rect(g,color,x,y,w*Math.Min(1,done/(float)total),6,3);}
@@ -3322,9 +3474,9 @@ namespace AeroGuide {
     TextAt(g,NameFor(settings.Selected),hasCover?807:776,9,hasCover?303:334,37,19,white,true);
    }
    DrawButton(g,full?"Window":"Fullscreen",1115,12,95,32,ToggleFull);DrawButton(g,"×",1220,12,43,32,Close);
-   Line(g,border,16,54,1264,54);
+   PaintThemeDivider(g,54);
    if(tab=="Overview")PaintOverview(g);else if(tab=="Library")PaintLibrary(g);else if(tab=="Achievements")PaintAchievements(g);else if(tab=="Intel")PaintIntel(g);else if(tab=="Themes")PaintThemes(g);else PaintSettings(g);
-   Line(g,border,16,326,1264,326);
+   PaintThemeDivider(g,326);
    TextAt(g,padVisible?(padBrowser?"CONTROLLER · D-pad/stick browse  ·  A select  ·  LT/RT scroll  ·  X back  ·  B exit browser":"CONTROLLER · D-pad/stick move  ·  A select  ·  B back  ·  LB/RB tabs  ·  LT/RT cases"):status,18,332,620,23,11,padVisible?white:muted);
    TextAt(g,padVisible&&ActivePadBrowser()!=null?(padBrowser?"Y  App controls":"Y  Browser mode"):"F11  Fullscreen",638,332,134,23,11,muted,false,true);
    DrawButton(g,"iCUE Widgets",779,329,186,27,()=>SendEdgeMode(false),true);
@@ -3616,17 +3768,22 @@ namespace AeroGuide {
   }
   void PaintThemes(Graphics g){
    Panel(g,16,64,722,250);Panel(g,750,64,514,250);
-   DrawLabel(g,"BACKGROUND FADE",30,76,450);DrawButton(g,settings.StartupLogoEnabled?"Startup logo: ON":"Startup logo: OFF",544,69,179,24,()=>{settings.StartupLogoEnabled=!settings.StartupLogoEnabled;Save();Invalidate();},settings.StartupLogoEnabled);
-   TextAt(g,"Choose the fade color and SDR color grade. Game-specific accents stay intact.",30,95,695,22,13,muted);
-   for(int i=0;i<ThemePalette.Names.Length;i++){
-    string value=ThemePalette.Colors[i];bool selected=settings.ThemeColor==value;
-    float x=30+(i%4)*174,y=124+(i/4)*59;
-    Rect(g,selected?Mix(panel,cyan,0.16f):Mix(panel,bg,0.2f),x,y,165,50,6);
-    Outline(g,selected?cyan:border,x,y,165,50,6);
-    Color tone=ThemePalette.Fade(value);
-    Rect(g,tone,x+7,y+7,36,36,5);Outline(g,Mix(tone,white,0.34f),x+7,y+7,36,36,5);
-    TextAt(g,ThemePalette.Names[i]+(selected?" ✓":""),x+51,y+3,108,44,13,selected?cyan:white,true);
-    HitBox(new RectangleF(x,y,165,50),()=>ChangeBackgroundTheme(value));
+   DrawLabel(g,"THEMES",30,76,450);DrawButton(g,settings.StartupLogoEnabled?"Startup logo: ON":"Startup logo: OFF",544,69,179,24,()=>{settings.StartupLogoEnabled=!settings.StartupLogoEnabled;Save();Invalidate();},settings.StartupLogoEnabled);
+   TextAt(g,"Choose a game-colored fade or an animated UI theme.",30,95,695,22,13,muted);
+   for(int i=0;i<ThemePalette.Names.Length+MotionTheme.Modes.Length;i++){
+    bool animated=i>=ThemePalette.Names.Length;string value=animated?MotionTheme.Modes[i-ThemePalette.Names.Length]:ThemePalette.Colors[i];
+    string name=animated?MotionTheme.Name(value):ThemePalette.Names[i];bool selected=animated?settings.AnimatedTheme==value:!AnimatedStyle&&settings.ThemeColor==value;
+    float x=30+(i%5)*139,y=124+(i/5)*59;
+    Rect(g,selected?Mix(panel,cyan,0.18f):Mix(panel,bg,0.2f),x,y,132,50,6);
+    Color sample=animated?MotionTheme.Accent(value,selected?themePhase:0):ThemePalette.Fade(value);
+    Outline(g,selected?cyan:animated?Mix(border,sample,.40f):border,x,y,132,50,6);
+    RectangleF swatch=new RectangleF(x+7,y+7,31,36);
+    if(animated){GraphicsState saved=g.Save();try{using(GraphicsPath path=Round(swatch.X,swatch.Y,swatch.Width,swatch.Height,5)){g.SetClip(path,CombineMode.Intersect);MotionTheme.PaintSwatch(g,swatch,value,selected?themePhase:0);}}finally{g.Restore(saved);}}
+    else Rect(g,sample,swatch.X,swatch.Y,swatch.Width,swatch.Height,5);
+    Outline(g,Mix(sample,white,.3f),swatch.X,swatch.Y,swatch.Width,swatch.Height,5);
+    TextAt(g,name+(selected&&!animated?" ✓":""),x+44,y+(animated?3:4),84,animated?25:42,12,selected?cyan:white,true);
+    if(animated)TextAt(g,"Animated",x+44,y+25,84,17,10,muted);
+    HitBox(new RectangleF(x,y,132,50),()=>{if(animated)ChangeMotionTheme(value);else ChangeBackgroundTheme(value);});
    }
    DrawLabel(g,"COLOR GRADE  ·  HDR-STYLE SDR",392,237,320);
    DrawButton(g,"Custom color…",30,258,172,34,PickBackgroundTheme,true);
@@ -3636,10 +3793,11 @@ namespace AeroGuide {
    RectangleF preview=new RectangleF(764,96,486,100);
    Rect(g,bg,preview.X,preview.Y,preview.Width,preview.Height,6);
    EnsurePanorama();
-   if(panorama!=null){GraphicsState saved=g.Save();using(GraphicsPath path=Round(preview.X,preview.Y,preview.Width,preview.Height,6)){g.SetClip(path,CombineMode.Intersect);g.DrawImage(panorama,preview);}g.Restore(saved);}
+   if(panorama!=null){GraphicsState saved=g.Save();using(GraphicsPath path=Round(preview.X,preview.Y,preview.Width,preview.Height,6)){g.SetClip(path,CombineMode.Intersect);g.DrawImage(panorama,preview);if(AnimatedStyle)MotionTheme.PaintAmbient(g,preview,settings.AnimatedTheme,themePhase);}g.Restore(saved);}
+   else if(AnimatedStyle)MotionTheme.PaintAmbient(g,preview,settings.AnimatedTheme,themePhase);
    // Sample the actual artwork with the same fill used by every dashboard panel.
-   Rect(g,Color.FromArgb(PanelAppearance.Alpha(settings.PanelTransparency),Mix(panel,cyan,0.035f)),778,107,220,78,5);
-   PanelBorder(g,Mix(border,cyan,0.22f),new RectangleF(778,107,220,78),5);
+   PaintPanelFill(g,new RectangleF(778,107,220,78),5);
+   PanelBorder(g,Mix(border,cyan,AnimatedStyle ? .43f : .22f),new RectangleF(778,107,220,78),5);
    TextAt(g,NameFor(settings.Selected),790,115,196,26,15,white,true);
    TextAt(g,"Panel preview",790,142,196,20,12,muted);Bar(g,790,169,194,3,5,cyan);
    Outline(g,Mix(border,cyan,0.26f),preview.X,preview.Y,preview.Width,preview.Height,6);
@@ -3653,6 +3811,12 @@ namespace AeroGuide {
    for(int i=0;i<=4;i++){int value=i*PanelAppearance.MaxTransparency/4;float center=trackX+trackWidth*i/4;float left=Math.Max(trackX-9,center-22),right=Math.Min(trackX+trackWidth+9,center+22);HitBox(new RectangleF(left,201,right-left,29),()=>ChangePanelTransparency(value));}
    TextAt(g,settings.PanelTransparency+"%",1160,201,43,29,13,white,true,true);
    DrawButton(g,"+",1215,201,34,29,()=>ChangePanelTransparency(settings.PanelTransparency+5));
+   if(AnimatedStyle){
+    Rect(g,cyan,765,239,24,19,3);TextAt(g,MotionTheme.Name(settings.AnimatedTheme)+"  ·  "+ThemePalette.Hex(bg),797,236,453,24,12,white,true);
+    DrawButton(g,settings.ThemeMotionEnabled?"Animation: ON":"Animation: PAUSED",764,268,234,31,ToggleThemeMotion,settings.ThemeMotionEnabled);
+    DrawButton(g,"Use static color",1005,268,244,31,()=>ChangeMotionTheme(MotionTheme.Off));
+    return;
+   }
    Color chosen=ThemePalette.Choice(settings.ThemeColor);
    Rect(g,chosen,765,239,24,19,3);Outline(g,Mix(bg,white,0.45f),765,239,24,19,3);
    TextAt(g,settings.ThemeColor+"  ·  Fade tone "+ThemePalette.Hex(bg),797,236,453,24,12,white,true);

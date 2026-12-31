@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.12"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.13"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -366,6 +366,51 @@ namespace AeroGuide {
     Expect(sample.GetPixel(24,15).ToArgb()==art.ToArgb(),"100 percent transparent panel fill leaves the underlying artwork pixel unchanged");
    }
   }
+  static void CheckMotionThemes(){
+   var old=Store.Json().Deserialize<Settings>("{}");
+   Expect(old.AnimatedTheme==MotionTheme.Off&&old.ThemeMotionEnabled&&old.ThemeColor==ThemePalette.DefaultHex,"legacy theme profiles stay static until an animated theme is selected");
+   old.AnimatedTheme=MotionTheme.NeonViolet;old.ThemeMotionEnabled=false;old.PanelTransparency=90;old.ThemeColor="#49253A";
+   Settings saved=Store.Json().Deserialize<Settings>(Store.Json().Serialize(old));
+   Expect(saved.AnimatedTheme==MotionTheme.NeonViolet&&!saved.ThemeMotionEnabled&&saved.PanelTransparency==90&&saved.ThemeColor=="#49253A","animated theme, pause, transparency and static fallback persist independently");
+   Expect(MotionTheme.Normalize(null)==MotionTheme.Off&&MotionTheme.Normalize("untrusted")==MotionTheme.Off&&!MotionTheme.Active(MotionTheme.Off),"invalid theme values safely restore static mode");
+   Expect(MotionTheme.Phase(18)==0&&Math.Abs(MotionTheme.Phase(9)-.5)<.0001&&MotionTheme.Accent(MotionTheme.Prismatic,0)==MotionTheme.Accent(MotionTheme.Prismatic,1),"smooth animated color cycle repeats at its exact loop point");
+   bool contrast=true;
+   foreach(string mode in MotionTheme.Modes)for(int i=0;i<36;i++){
+    Color accent=MotionTheme.Accent(mode,i/36.0),surface=MotionTheme.Surface(mode);
+    if(Contrast(accent,surface)<4.5||Contrast(Color.White,ArtworkScene.Mix(surface,accent,.19f))<4.5)contrast=false;
+   }
+   Expect(contrast,"animated accent and neon panel colors retain text contrast throughout both color cycles");
+   Expect(MotionTheme.Background(MotionTheme.NeonViolet).R<8&&MotionTheme.Background(MotionTheme.NeonViolet).G<8&&MotionTheme.Accent(MotionTheme.NeonViolet,.2).B>MotionTheme.Accent(MotionTheme.NeonViolet,.2).G,"Neon Violet uses a near-black base and violet highlights");
+   RectangleF canvas=new RectangleF(0,0,640,180);
+   Color gameArt=Color.FromArgb(85,105,125);
+   foreach(string mode in MotionTheme.Modes){
+    using(Bitmap first=new Bitmap(640,180))using(Bitmap second=new Bitmap(640,180))using(Bitmap partial=new Bitmap(640,180)){
+     using(Graphics g=Graphics.FromImage(first)){g.Clear(gameArt);MotionTheme.PaintAmbient(g,canvas,mode,.02);}
+     using(Graphics g=Graphics.FromImage(second)){g.Clear(gameArt);MotionTheme.PaintAmbient(g,canvas,mode,.53);}
+     using(Graphics g=Graphics.FromImage(partial)){g.Clear(gameArt);g.SetClip(new RectangleF(200,40,200,90));MotionTheme.PaintAmbient(g,canvas,mode,.02);}
+     int changed=0,diff=0;bool same=true;
+     for(int y=16;y<180;y+=11)for(int x=16;x<640;x+=11){
+      Color a=first.GetPixel(x,y),b=second.GetPixel(x,y);
+      if(a.ToArgb()!=gameArt.ToArgb())changed++;if(a.ToArgb()!=b.ToArgb())diff++;
+      if(x>=200&&x<400&&y>=40&&y<130&&a.ToArgb()!=partial.GetPixel(x,y).ToArgb())same=false;
+     }
+     Expect(changed>40&&diff>40,MotionTheme.Name(mode)+" native ambient light visibly animates over the real-art backdrop");
+     Expect(same,MotionTheme.Name(mode)+" partial repaints use the same fixed phase and global artwork coordinates");
+    }
+    using(Bitmap preview=new Bitmap(640,180))using(var path=new System.Drawing.Drawing2D.GraphicsPath()){
+     path.AddRectangle(canvas);
+     using(Graphics g=Graphics.FromImage(preview)){g.Clear(gameArt);MotionTheme.PaintPanel(g,path,canvas,mode,.2,100);}
+     Expect(preview.GetPixel(320,90).ToArgb()==gameArt.ToArgb(),MotionTheme.Name(mode)+" honors fully transparent panel fill");
+     using(Graphics g=Graphics.FromImage(preview)){MotionTheme.PaintPanel(g,path,canvas,mode,.2,0);}
+     Color opaque=preview.GetPixel(320,90);
+     Expect(opaque.ToArgb()!=gameArt.ToArgb()&&Contrast(Color.White,opaque)>4.5,MotionTheme.Name(mode)+" opaque animated panel gradient remains legible");
+    }
+   }
+   using(Bitmap unchanged=new Bitmap(60,30)){
+    using(Graphics g=Graphics.FromImage(unchanged)){g.Clear(gameArt);MotionTheme.PaintAmbient(g,new RectangleF(0,0,60,30),MotionTheme.Off,.5);}
+    Expect(unchanged.GetPixel(25,15).ToArgb()==gameArt.ToArgb(),"static themes do not draw an animated overlay");
+   }
+  }
   static void CheckThemes(){
    var legacy=Store.Json().Deserialize<Settings>("{\"Topmost\":true}");
    Expect(legacy.ThemeColor==ThemePalette.DefaultHex&&legacy.ControllerEnabled,"older profiles preserve Midnight and enable foreground-only controller navigation by default");
@@ -699,24 +744,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.13/AeroGuide_v5.5.13_Windows_x64.msi";
-   Version current=new Version("5.5.12");
-   var release=ReleaseUpdater.Parse(Fixture("v5.5.13",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.5.13"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.5.12",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.14/AeroGuide_v5.5.14_Windows_x64.msi";
+   Version current=new Version("5.5.13");
+   var release=ReleaseUpdater.Parse(Fixture("v5.5.14",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.5.14"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.5.13",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.5.13",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.5.13",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.5.13","",url),"missing digest rejected");
-   Reject(Fixture("v5.5.13",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.5.13",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.5.13",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.5.13",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.5.13",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.5.13",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.5.13",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.5.14",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.5.14",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.5.14","",url),"missing digest rejected");
+   Reject(Fixture("v5.5.14",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.5.14",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.5.14",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.5.14",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.5.14",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.5.14",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.5.14",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.5.13",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.5.14",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");
@@ -726,6 +771,7 @@ namespace AeroGuide {
    CheckWheelStability();
    CheckPhysicalCases();
    CheckThemes();
+   CheckMotionThemes();
    CheckLaunchRefresh();
    CheckPanelTransparency();
    CheckOverviewTitleArt();
