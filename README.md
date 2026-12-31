@@ -1,10 +1,14 @@
-# AeroGuide v5.5.13 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.5.14 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
 **[Download the latest Windows package](https://github.com/AeronationTV/AeroGuide/releases/latest)** · [View release history](https://github.com/AeronationTV/AeroGuide/releases)
 
 AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed for the 2560 × 720 EDGE display.
+
+## Fullscreen taskbar recovery (v5.5.14)
+
+AeroGuide explicitly marks its full-screen window with the Windows shell, restores the selected monitor's entire physical bounds (rather than its taskbar-reduced working area), and checks for a visible primary or secondary taskbar higher in the window z-order on that monitor. When Keep dashboard above other windows is enabled, a targeted, non-activating z-order repair can keep the app visible while a game is foreground on another display. It never hides or resizes the taskbar, modifies Explorer or changes global Windows settings; intentional Start/Search interaction, modal dialogs, other foreground apps on the selected display, minimization, windowed mode, updates and iCUE handoff are respected. Fullscreen marking is cleared when leaving fullscreen or closing. Physical multi-monitor/taskbar behavior still requires device testing.
 
 ## Animated UI themes (v5.5.13)
 

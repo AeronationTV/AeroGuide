@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.13"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.14"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -365,6 +365,20 @@ namespace AeroGuide {
     }
     Expect(sample.GetPixel(24,15).ToArgb()==art.ToArgb(),"100 percent transparent panel fill leaves the underlying artwork pixel unchanged");
    }
+  }
+  static void CheckFullscreenWindow(){
+   Rectangle edge=new Rectangle(-2560,-120,2560,720),work=new Rectangle(-2560,-120,2560,672);
+   Expect(FullscreenWindowPolicy.Bounds(edge,work,true)==edge,"fullscreen uses the complete physical EDGE monitor, not taskbar-reduced work area");
+   Rectangle windowed=FullscreenWindowPolicy.Bounds(edge,work,false);
+   Expect(work.Contains(windowed)&&windowed.Width==1280&&windowed.Height==420,"windowed mode stays inside the work area on negative-coordinate displays");
+   Rectangle taskbar=new Rectangle(-2560,552,2560,48);
+   Expect(FullscreenWindowPolicy.TaskbarOverlaps("Shell_SecondaryTrayWnd",true,taskbar,edge)&&!FullscreenWindowPolicy.TaskbarOverlaps("Shell_TrayWnd",true,new Rectangle(0,1040,1920,40),edge),"taskbar overlap is restricted to the chosen display including secondary taskbars");
+   Expect(!FullscreenWindowPolicy.TaskbarOverlaps("Shell_SecondaryTrayWnd",false,taskbar,edge)&&!FullscreenWindowPolicy.TaskbarOverlaps("OtherWindow",true,taskbar,edge),"ordinary windows and hidden taskbars never trigger fullscreen repair");
+   Expect(FullscreenWindowPolicy.WantsFullscreen(true,true,false,false,false,true)&&!FullscreenWindowPolicy.WantsFullscreen(false,true,false,false,false,true)&&!FullscreenWindowPolicy.WantsFullscreen(true,true,true,false,false,true)&&!FullscreenWindowPolicy.WantsFullscreen(true,true,false,true,false,true)&&!FullscreenWindowPolicy.WantsFullscreen(true,true,false,false,true,true)&&!FullscreenWindowPolicy.WantsFullscreen(true,true,false,false,false,false),"fullscreen marking is released on windowed mode, minimize, iCUE handoff, exit or missing display");
+   Expect(FullscreenWindowPolicy.CanRaise(true,true,false,true,true,false,false,false),"taskbar repair can run without activation while the game is foreground on another monitor");
+   Expect(FullscreenWindowPolicy.CanRaise(true,true,false,true,true,true,true,false),"taskbar repair can run with AeroGuide itself foreground");
+   Expect(!FullscreenWindowPolicy.CanRaise(true,false,false,true,true,true,true,false)&&!FullscreenWindowPolicy.CanRaise(true,true,true,true,true,true,true,false)&&!FullscreenWindowPolicy.CanRaise(true,true,false,false,true,true,true,false)&&!FullscreenWindowPolicy.CanRaise(true,true,false,true,true,false,true,false)&&!FullscreenWindowPolicy.CanRaise(true,true,false,true,true,true,true,true)&&!FullscreenWindowPolicy.CanRaise(true,true,false,true,false,false,false,false),"repair respects topmost opt-out, dialogs, no overlap, other foreground apps, Start/Search and unknown foreground");
+   Expect((FullscreenWindowPolicy.RaiseFlags&FullscreenWindowPolicy.NoActivate)!=0&&(FullscreenWindowPolicy.RaiseFlags&FullscreenWindowPolicy.NoSize)!=0&&(FullscreenWindowPolicy.RaiseFlags&FullscreenWindowPolicy.NoMove)!=0&&System.Runtime.InteropServices.Marshal.SizeOf(typeof(FullscreenShell.NativeRect))==16,"native z-order repair explicitly avoids activation and bounds changes");
   }
   static void CheckMotionThemes(){
    var old=Store.Json().Deserialize<Settings>("{}");
@@ -744,24 +758,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.14/AeroGuide_v5.5.14_Windows_x64.msi";
-   Version current=new Version("5.5.13");
-   var release=ReleaseUpdater.Parse(Fixture("v5.5.14",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.5.14"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.5.13",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.15/AeroGuide_v5.5.15_Windows_x64.msi";
+   Version current=new Version("5.5.14");
+   var release=ReleaseUpdater.Parse(Fixture("v5.5.15",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.5.15"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.5.14",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.5.14",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.5.14",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.5.14","",url),"missing digest rejected");
-   Reject(Fixture("v5.5.14",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.5.14",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.5.14",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.5.14",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.5.14",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.5.14",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.5.14",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.5.15",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.5.15",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.5.15","",url),"missing digest rejected");
+   Reject(Fixture("v5.5.15",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.5.15",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.5.15",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.5.15",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.5.15",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.5.15",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.5.15",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.5.14",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.5.15",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");
@@ -772,6 +786,7 @@ namespace AeroGuide {
    CheckPhysicalCases();
    CheckThemes();
    CheckMotionThemes();
+   CheckFullscreenWindow();
    CheckLaunchRefresh();
    CheckPanelTransparency();
    CheckOverviewTitleArt();
