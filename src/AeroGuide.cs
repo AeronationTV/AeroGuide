@@ -406,17 +406,21 @@ namespace AeroGuide {
  static class AchievementDropdownLayout {
   internal const float CompactRow=25,WideRow=33,Gap=3,CompactDetail=35,WideDetail=45;
   internal const float PinWidth=28,PagerWidth=56,TextSize=11;
-  internal static readonly RectangleF Overview=new RectangleF(30,173,364,116);
-  internal static readonly RectangleF Pinned=new RectangleF(30,170,280,116);
+  internal static readonly RectangleF Overview=new RectangleF(30,173,364,117);
+  internal static readonly RectangleF Pinned=new RectangleF(30,170,280,117);
   internal static readonly RectangleF OverviewFooter=new RectangleF(30,291,364,28);
   internal static readonly RectangleF FullFooter=new RectangleF(30,291,1219,28);
   internal static RectangleF Browse(int col){return new RectangleF(320+313*col,170,303,116);}
   internal struct Entry {internal RectangleF Row,Detail;internal float Progress;}
   internal static List<Entry> Rows(RectangleF bounds,IList<float> progress,bool compact){
    var layout=new List<Entry>();float y=bounds.Top,row=compact?CompactRow:WideRow,detail=compact?CompactDetail:WideDetail;
+   double demand=progress.Sum(p=>(double)Math.Max(0,Math.Min(1,p)));
+   float budget=Math.Max(0,bounds.Height-progress.Count*row-Math.Max(0,progress.Count-1)*Gap-1);
+   float available=(float)Math.Min(detail,demand>0?budget/demand:detail);
    foreach(float p in progress){
-    float blend=Math.Max(0,Math.Min(1,p)),height=Math.Min(detail*blend,Math.Max(0,bounds.Bottom-y-row));
-    var entry=new Entry(){Row=new RectangleF(bounds.X,y,bounds.Width,row),Detail=new RectangleF(bounds.X,y+row,bounds.Width,height),Progress=blend};
+    float blend=Math.Max(0,Math.Min(1,p));
+    var header=new RectangleF(bounds.X,y,bounds.Width,row);float height=available*blend;
+    var entry=new Entry(){Row=header,Detail=new RectangleF(bounds.X,header.Bottom,bounds.Width,height),Progress=blend};
     layout.Add(entry);y=entry.Detail.Bottom+Gap;
    }
    return layout;
@@ -3927,7 +3931,7 @@ namespace AeroGuide {
     Fill(g,MotionTiming.Opacity(cyan,.5f),full.X+4,full.Y+3,1.1f,full.Height-6);
     float textWidth=full.Width-12-(pager?AchievementDropdownLayout.PagerWidth:0);
     TextAt(g,pages[at],full.X+8,full.Y+3,textWidth,full.Height-6,AchievementDropdownLayout.TextSize,MotionTiming.Opacity(white,Math.Min(1,entry.Progress*2)),false,false,true);
-    if(pager&&entry.Progress>=.9999f){
+    if(pager&&entry.Progress>=1f){
      RectangleF prev=AchievementDropdownLayout.PreviousDetail(full),next=AchievementDropdownLayout.NextDetail(full);
      TextAt(g,(at+1)+"/"+pages.Count,full.Right-AchievementDropdownLayout.PagerWidth,full.Top,AchievementDropdownLayout.PagerWidth,10,9,muted,false,true);
      DrawButton(g,"‹",prev.X,prev.Y,prev.Width,prev.Height,()=>{achievementDetailPage[a.ApiName]=Math.Max(0,at-1);InvalidateAchievementPanel();},false,AchievementFocus(a,"prev"));
