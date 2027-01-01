@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.17"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.18"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -558,6 +558,44 @@ namespace AeroGuide {
    Expect(MotionTiming.FrameInterval(32,11)==32&&MotionTiming.FrameInterval(16,11)==16,"frame budget hysteresis prevents rate oscillation");
    var track=new AnimationTrack();Expect(!track.Enabled,"logical animation track starts idle");track.Start();Expect(track.Enabled,"logical animation track starts without a separate timer");track.Stop();Expect(!track.Enabled,"logical animation track stops independently");
   }
+  static void CheckButtonFeedback(){
+   var feedback=new ButtonFeedback();
+   Expect(!feedback.Running&&feedback.Progress("nav:Library",0)==1,"unpressed buttons are at their exact resting pose");
+   feedback.Press("nav:Library",5);
+   Expect(feedback.Running&&feedback.Progress("nav:Library",5)==0&&feedback.Progress("nav:Overview",5)==1,"only the activated button starts feedback");
+   float mid=feedback.Progress("nav:Library",5.05);
+   RectangleF button=new RectangleF(10,10,102,32);
+   var pose=ButtonArt.Pose(button,mid);
+   Expect(button.Contains(pose)&&pose.Width<button.Width&&pose.Height<button.Height&&ButtonArt.Pose(button,1)==button,"press animation compresses inside the unchanged touch target and returns to rest");
+   feedback.Press("nav:Overview",5.1);
+   Expect(feedback.Advance(5.24)&&feedback.Running&&feedback.Progress("nav:Library",5.24)==1,"overlapping rapid clicks finish independently");
+   Expect(feedback.Advance(5.4)&&!feedback.Running&&!feedback.Advance(5.5),"final frame restores the art and leaves no idle animation work");
+   var rail=new NavigationRail();var a=new RectangleF(181,46,66,2);var b=new RectangleF(263,46,53,2);
+   rail.Select(a,0);rail.Select(b,1);var crossing=rail.Position(1.105);
+   Expect(crossing.X>a.X&&crossing.X<b.X&&crossing.Width<b.Width+13&&crossing.Width>b.Width,"selection rail eases both position and width");
+   rail.Select(a,1.105);
+   Expect(rail.Position(1.105)==crossing&&rail.Position(1.4)==a,"rapid tab reversal retargets continuously and lands exactly");
+   Color surface=Color.FromArgb(24,30,42),edge=Color.FromArgb(45,58,75),accent=Color.FromArgb(100,228,235);
+   using(var rest=new Bitmap(140,60))using(var pressed=new Bitmap(140,60))using(var selected=new Bitmap(140,60)){
+    using(Graphics g=Graphics.FromImage(rest)){g.Clear(Color.Black);g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;ButtonArt.Paint(g,button,surface,edge,accent,false,1);}
+    using(Graphics g=Graphics.FromImage(pressed)){g.Clear(Color.Black);g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;ButtonArt.Paint(g,button,surface,edge,accent,false,.35f);}
+    using(Graphics g=Graphics.FromImage(selected)){g.Clear(Color.Black);g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;ButtonArt.Paint(g,button,surface,edge,accent,true,1);}
+    int diff=0,active=0;bool bounded=true;
+    for(int y=0;y<60;y++)for(int x=0;x<140;x++){
+     Color r=rest.GetPixel(x,y),p=pressed.GetPixel(x,y),q=selected.GetPixel(x,y);
+     if(r.ToArgb()!=p.ToArgb())diff++;
+     if(r.ToArgb()!=q.ToArgb())active++;
+     if(!button.Contains(x,y)&&(r.ToArgb()!=Color.Black.ToArgb()||p.ToArgb()!=Color.Black.ToArgb()||q.ToArgb()!=Color.Black.ToArgb()))bounded=false;
+    }
+    Expect(diff>150&&active>150&&bounded,"native beveled button, pressed sheen and selected accent render visibly within the original bounds");
+   }
+   bool contrast=true;
+   foreach(string mode in MotionTheme.Modes)for(int i=0;i<36;i++){
+    Color tint=MotionTheme.Accent(mode,i/36.0),baseColor=MotionTheme.Button(mode);
+    if(Contrast(Color.White,ButtonArt.Top(baseColor,tint,false))<4.5||Contrast(tint,ButtonArt.Top(baseColor,tint,true))<4.5)contrast=false;
+   }
+   Expect(contrast,"beveled buttons preserve readable text through both animated theme cycles");
+  }
   static void CheckMotionThemes(){
    var old=Store.Json().Deserialize<Settings>("{}");
    Expect(old.AnimatedTheme==MotionTheme.Off&&old.ThemeMotionEnabled&&old.ThemeColor==ThemePalette.DefaultHex,"legacy theme profiles stay static until an animated theme is selected");
@@ -936,24 +974,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.18/AeroGuide_v5.5.18_Windows_x64.msi";
-   Version current=new Version("5.5.17");
-   var release=ReleaseUpdater.Parse(Fixture("v5.5.18",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.5.18"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.5.17",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.19/AeroGuide_v5.5.19_Windows_x64.msi";
+   Version current=new Version("5.5.18");
+   var release=ReleaseUpdater.Parse(Fixture("v5.5.19",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.5.19"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.5.18",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.5.18",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.5.18",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.5.18","",url),"missing digest rejected");
-   Reject(Fixture("v5.5.18",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.5.18",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.5.18",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.5.18",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.5.18",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.5.18",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.5.18",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.5.19",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.5.19",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.5.19","",url),"missing digest rejected");
+   Reject(Fixture("v5.5.19",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.5.19",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.5.19",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.5.19",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.5.19",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.5.19",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.5.19",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.5.18",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.5.19",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");
@@ -965,6 +1003,7 @@ namespace AeroGuide {
    CheckThemes();
    CheckMotionThemes();
    CheckSmoothMotion();
+   CheckButtonFeedback();
    CheckFullscreenWindow();
    CheckLaunchRefresh();
    CheckPanelTransparency();

@@ -41,7 +41,7 @@ namespace AeroGuide {
  }
  // Trusted update channel: no API key, cookies, arbitrary mirrors or user-supplied URLs.
  static class ReleaseUpdater {
-  public const string Current="5.5.17";
+  public const string Current="5.5.18";
   public const string Repository="AeronationTV/AeroGuide";
   public const string ReleasesPage="https://github.com/"+Repository+"/releases";
   const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
@@ -874,6 +874,79 @@ namespace AeroGuide {
    return true;
   }
   internal static float Focus(double distance){return 1-Smooth(Math.Abs(distance)/.72);}
+ }
+ // Short, time-based feedback: stable hit rectangles, compressed artwork, and
+ // a moving selection rail. The same scheduler drives keyboard, pad and touch.
+ sealed class ButtonFeedback {
+  internal const double Duration=.23;
+  readonly Dictionary<string,double> presses=new Dictionary<string,double>();
+  internal void Press(string key,double now){presses[key]=now;}
+  internal float Progress(string key,double now){
+   double start;return presses.TryGetValue(key,out start)?(float)Math.Max(0,Math.Min(1,(now-start)/Duration)):1;
+  }
+  internal bool Advance(double now){
+   bool changed=presses.Count>0;
+   foreach(string key in presses.Keys.ToArray())if(now-presses[key]>=Duration)presses.Remove(key);
+   return changed;
+  }
+  internal bool Running{get{return presses.Count>0;}}
+ }
+ sealed class NavigationRail {
+  internal const double Duration=.21;
+  RectangleF from,to;double start;bool initialized;
+  internal void Select(RectangleF target,double now){
+   if(!initialized){from=to=target;initialized=true;start=now-Duration;return;}
+   if(to==target)return;
+   from=Position(now);to=target;start=now;
+  }
+  internal RectangleF Position(double now){
+   float t=MotionTiming.Smooth((now-start)/Duration);
+   return new RectangleF(from.X+(to.X-from.X)*t,from.Y+(to.Y-from.Y)*t,from.Width+(to.Width-from.Width)*t,from.Height+(to.Height-from.Height)*t);
+  }
+ }
+ static class ButtonArt {
+  internal static float PressDepth(float progress){return MotionTiming.Smooth(progress/.22)*MotionTiming.Smooth((1-progress)/.78);}
+  internal static RectangleF Pose(RectangleF r,float progress){
+   float depth=PressDepth(progress),dx=Math.Min(3,r.Width*.038f)*depth,dy=Math.Min(1.7f,r.Height*.065f)*depth;
+   return new RectangleF(r.X+dx,r.Y+dy,r.Width-2*dx,r.Height-2*dy);
+  }
+  internal static GraphicsPath Face(RectangleF r){
+   float c=Math.Min(5,Math.Min(r.Width,r.Height)*.22f);var p=new GraphicsPath();
+   p.AddPolygon(new[]{new PointF(r.X+c,r.Y),new PointF(r.Right,r.Y),new PointF(r.Right,r.Bottom-c),new PointF(r.Right-c,r.Bottom),new PointF(r.X,r.Bottom),new PointF(r.X,r.Y+c)});
+   return p;
+  }
+  internal static Color Top(Color surface,Color accent,bool primary){
+   return ArtworkScene.Mix(ArtworkScene.Mix(Color.FromArgb(20,25,34),surface,.4f),primary?accent:Color.White,primary?.18f:.075f);
+  }
+  internal static void Paint(Graphics g,RectangleF bounds,Color surface,Color edge,Color accent,bool primary,float progress){
+   if(bounds.Width<=2||bounds.Height<=2)return;
+   RectangleF r=Pose(bounds,progress);r.Inflate(-.8f,-.8f);
+   float depth=PressDepth(progress);
+   Color top=Top(surface,accent,primary),bottom=ArtworkScene.Mix(Color.FromArgb(9,13,20),surface,.48f);
+   if(primary)bottom=ArtworkScene.Mix(bottom,accent,.09f);
+   Color rim=primary?ArtworkScene.Mix(accent,Color.White,.12f):ArtworkScene.Mix(edge,Color.FromArgb(166,180,199),.35f);
+   using(GraphicsPath path=Face(r)){
+    using(LinearGradientBrush brush=new LinearGradientBrush(r,top,bottom,90f))g.FillPath(brush,path);
+    GraphicsState state=g.Save();
+    try{
+     g.SetClip(path,CombineMode.Intersect);
+     using(Pen line=new Pen(Color.FromArgb(primary?116:54,primary?accent:Color.White),.8f))
+      g.DrawLine(line,r.X+5,r.Y+1.3f,r.Right-2,r.Y+1.3f);
+     if(primary)using(Pen line=new Pen(Color.FromArgb(145,accent),1.2f))
+      g.DrawLine(line,r.X+2,r.Bottom-1.4f,r.Right-6,r.Bottom-1.4f);
+     if(progress<1&&depth>0){
+      float sweep=r.X-r.Width*.35f+r.Width*1.7f*MotionTiming.Smooth(progress);
+      RectangleF light=new RectangleF(sweep-r.Width*.29f,r.Y,r.Width*.58f,r.Height);
+      using(LinearGradientBrush brush=new LinearGradientBrush(light,Color.Transparent,Color.Transparent,0f)){
+       var blend=new ColorBlend();blend.Positions=new[]{0f,.5f,1f};
+       blend.Colors=new[]{Color.FromArgb(0,accent),Color.FromArgb((int)(50*depth),accent),Color.FromArgb(0,accent)};brush.InterpolationColors=blend;
+       g.FillRectangle(brush,light);
+      }
+     }
+    }finally{g.Restore(state);}
+    using(Pen pen=new Pen(rim,.85f))g.DrawPath(pen,path);
+   }
+  }
  }
  // Logical tracks share one UI render timer; no competing WM_TIMER callbacks.
  sealed class AnimationTrack {
@@ -2490,6 +2563,7 @@ namespace AeroGuide {
   void WakeAnimation(){if(!closing&&animationTimer.Interval>MotionTiming.SlowFrame){lastCaseMotionTick=wheelClock.ElapsedMilliseconds;animationTimer.Interval=MotionTiming.FrameInterval(MotionTiming.FastFrame,paintCostMs);}}
   void AnimationFrame(object sender,EventArgs e){
    if(closing)return;
+   AdvanceButtonFeedback();if(closing)return;
    // WinForms merges these invalidations into one paint. Sampling visual
    // tracks on the same cadence avoids redundant frames and phase tearing.
    if(achievementTimer.Enabled)AchievementAnimationTick(sender,e);
@@ -2500,7 +2574,7 @@ namespace AeroGuide {
    if(themeTimer.Enabled)ThemeTick(sender,e);
    WheelAnimation(sender,e);
    bool active=Visible&&WindowState!=FormWindowState.Minimized&&!widgetHandoff&&
-    (celebrationTimer.Enabled||storeFadeTimer.Enabled||themeTimer.Enabled&&!StoreActive||WheelShown&&wheelGames.Count>0||achievementTimer.Enabled||(achievementAccordion.Running||achievementListScroll.Moving)&&AchievementPanelVisible);
+    (buttonFeedback.Running||closeAfterButton>0||celebrationTimer.Enabled||storeFadeTimer.Enabled||themeTimer.Enabled&&!StoreActive||WheelShown&&wheelGames.Count>0||achievementTimer.Enabled||(achievementAccordion.Running||achievementListScroll.Moving)&&AchievementPanelVisible);
    int interval=active?MotionTiming.FrameInterval(animationTimer.Interval>MotionTiming.SlowFrame?MotionTiming.FastFrame:animationTimer.Interval,paintCostMs):100;
    if(animationTimer.Interval!=interval)animationTimer.Interval=interval;
   }
@@ -2876,10 +2950,7 @@ namespace AeroGuide {
   void GuideReload(){if(guideReady&&guideCore!=null)CallMember(guideCore,"Reload");else EnableGuide(true);}
   void GuideExternal(){Open(AllowedGuideUri(guideUrl)?guideUrl:GuideSearchUrl(GameGuideQuery()));}
   void DrawGuideButton(Graphics g,string label,RectangleF r,Action action,bool primary=false,bool icon=false){
-   Rect(g,primary?Mix(panel,cyan,0.15f):(AnimatedStyle?MotionTheme.Button(settings.AnimatedTheme):ColorTranslator.FromHtml("#1B2A37")),r.X,r.Y,r.Width,r.Height,4);
-   HairlineOutline(g,primary?cyan:border,r,4);
-   TextAt(g,label,r.X+2,r.Y,r.Width-4,r.Height,icon?15:11.5f,primary?cyan:white,true,true);
-   HitBox(r,action);
+   StyledButton(g,label,r,action,primary,null,icon?15:11.5f,2);
   }
   void PaintGuide(Graphics g){
    float x=420,w=guideExpanded?844:436;Panel(g,x,64,w,250);
@@ -3936,11 +4007,50 @@ namespace AeroGuide {
    }else g.DrawString(t??"",f,b,new RectangleF(x,y,w,h),fmt);
    }
   }
-  void DrawButton(Graphics g,string t,float x,float y,float w,float h,Action a,bool primary=false,string focusKey=null){
-   Rect(g,primary?Mix(panel,cyan,settings.VividLevel==2?0.19f:settings.VividLevel==1?0.15f:0.12f):(AnimatedStyle?MotionTheme.Button(settings.AnimatedTheme):ColorTranslator.FromHtml("#1B2A37")),x,y,w,h,6);Outline(g,primary?cyan:border,x,y,w,h,6);
-   if(primary&&settings.VividLevel>0){using(Pen highlight=new Pen(Color.FromArgb(settings.VividLevel==2?86:52,cyan),1.1f))g.DrawLine(highlight,x+7,y+1,x+w-7,y+1);}
-   TextAt(g,t,x+3,y,w-6,h,12,primary?cyan:white,true,true);HitBox(new RectangleF(x,y,w,h),a,focusKey);
+  readonly ButtonFeedback buttonFeedback=new ButtonFeedback();
+  readonly NavigationRail navigationRail=new NavigationRail();
+  double closeAfterButton=0;RectangleF buttonDamage=RectangleF.Empty;
+  double ButtonNow{get{return wheelClock.Elapsed.TotalSeconds;}}
+  Color ButtonSurface{get{return AnimatedStyle?MotionTheme.Button(settings.AnimatedTheme):panel;}}
+  string ButtonKey(RectangleF r){return (StoreActive?"Store":tab)+":"+r.X.ToString(CultureInfo.InvariantCulture)+":"+r.Y.ToString(CultureInfo.InvariantCulture);}
+  void PulseButton(string key,RectangleF damage){
+   buttonFeedback.Press(key,ButtonNow);
+   buttonDamage=buttonDamage.IsEmpty?damage:RectangleF.Union(buttonDamage,damage);WakeAnimation();
   }
+  void CloseFromHeader(){if(closeAfterButton==0){closeAfterButton=ButtonNow+.16;WakeAnimation();}}
+  void AdvanceButtonFeedback(){
+   bool redraw=buttonFeedback.Advance(ButtonNow);
+   RectangleF damage=buttonDamage;if(!buttonFeedback.Running)buttonDamage=RectangleF.Empty;
+   if(closeAfterButton>0&&ButtonNow>=closeAfterButton){closeAfterButton=0;Close();return;}
+   if(!redraw||damage.IsEmpty||!Visible||widgetHandoff||WindowState==FormWindowState.Minimized||StartupOverlay||scale<=0)return;
+   // Invalidate the actual control and selection rail bounds, including
+   // the final resting frame. Never shrink the touch/controller targets.
+   damage.Inflate(1,1);
+   if(StoreActive)damage=RectangleF.Intersect(damage,new RectangleF(0,0,ClientSize.Width/scale,StoreViewport.ToolbarHeight));
+   if(damage.Width<=0||damage.Height<=0)return;
+   Rectangle device=Rectangle.FromLTRB((int)Math.Floor(ox+damage.X*scale),(int)Math.Floor(oy+damage.Y*scale),
+    (int)Math.Ceiling(ox+damage.Right*scale),(int)Math.Ceiling(oy+damage.Bottom*scale));
+   Invalidate(device);
+  }
+  void StyledButton(Graphics g,string t,RectangleF r,Action a,bool primary,string focusKey,float size,float pad){
+   string key=ButtonKey(r);bool animate=r.Y<140;
+   float progress=animate?buttonFeedback.Progress(key,ButtonNow):1;
+   ButtonArt.Paint(g,r,ButtonSurface,border,cyan,primary,progress);
+   RectangleF pose=ButtonArt.Pose(r,progress);
+   TextAt(g,t,r.X+pad,pose.Y,r.Width-pad*2,pose.Height,size,primary?cyan:white,true,true);
+   HitBox(r,animate?(Action)(()=>{PulseButton(key,r);a();}):a,focusKey);
+  }
+  void DrawButton(Graphics g,string t,float x,float y,float w,float h,Action a,bool primary=false,string focusKey=null){
+   StyledButton(g,t,new RectangleF(x,y,w,h),a,primary,focusKey,12,3);
+  }
+  static RectangleF NavButton(string name){
+   float tx=176;
+   foreach(string item in DashboardTabs){float w=item=="Achievements"?102:item=="Overview"?76:item=="Library"?63:item=="Intel"?45:66;
+    if(item==name)return new RectangleF(tx,12,w,32);tx+=w+5;}
+   return RectangleF.Empty;
+  }
+  static RectangleF NavRail(string name){RectangleF r=NavButton(name);return new RectangleF(r.X+5,46,r.Width-10,2);}
+
   void HairlineOutline(Graphics g,Color c,RectangleF frame,float radius){
    using(GraphicsPath path=Round(frame.X,frame.Y,frame.Width,frame.Height,radius))
    using(Pen pen=new Pen(c,CompactPanelLayout.Hairline(scale)))g.DrawPath(pen,path);
@@ -3963,7 +4073,7 @@ namespace AeroGuide {
   }
   void DrawLabel(Graphics g,string t,float x,float y,float w){TextAt(g,t,x,y,w,20,11,muted,true);}
   void Bar(Graphics g,float x,float y,float w,int done,int total,Color color){Rect(g,ColorTranslator.FromHtml("#20313E"),x,y,w,6,3);if(total>0&&done>0)Rect(g,color,x,y,w*Math.Min(1,done/(float)total),6,3);}
-  void SetTab(string s){if(tab!=s){ResetAchievementDropdown();ResetAchievementScroll();}ExitPadBrowser();padFocus=null;padFocusKey=null;hits.Clear();if(wheelDragging){wheelDragging=false;Capture=false;wheelTarget=Math.Round(wheelPosition);}StopStoreFade();tab=s;storeMode=false;RefreshWheelGames();GuideLayout();StoreLayout();if(s=="Library"&&settings.LibraryAllGames)RefreshOwnedLibrary(false);if(WheelShown){ResetWheelIdle();EnsureWheelImages();}Invalidate();}
+  void SetTab(string s){if(Array.IndexOf(DashboardTabs,s)>=0){navigationRail.Select(NavRail(tab),ButtonNow);navigationRail.Select(NavRail(s),ButtonNow);PulseButton("nav:"+s,new RectangleF(174,9,450,42));}if(tab!=s){ResetAchievementDropdown();ResetAchievementScroll();}ExitPadBrowser();padFocus=null;padFocusKey=null;hits.Clear();if(wheelDragging){wheelDragging=false;Capture=false;wheelTarget=Math.Round(wheelPosition);}StopStoreFade();tab=s;storeMode=false;RefreshWheelGames();GuideLayout();StoreLayout();if(s=="Library"&&settings.LibraryAllGames)RefreshOwnedLibrary(false);if(WheelShown){ResetWheelIdle();EnsureWheelImages();}Invalidate();}
   protected override void OnPaint(PaintEventArgs e){
    base.OnPaint(e);long started=Stopwatch.GetTimestamp();
    try{PaintDashboard(e);}
@@ -3975,6 +4085,50 @@ namespace AeroGuide {
      paintCostMs=paintCostKnown?paintCostMs*.82+Math.Min(80,ms)*.18:Math.Min(80,ms);paintCostKnown=true;
     }
    }
+  }
+  void PaintDashboardHeader(Graphics g){
+   ArtworkScene.Chrome(g,new RectangleF(0,0,1280,55),bg,false);
+   // Brand and navigation
+   if(brandLogo!=null){PaintArt(g,brandLogo,15,8,38,38,false);}else{Rect(g,cyan,19,13,4,28,2);}
+   TextAt(g,"AEROGUIDE",57,8,120,26,19,white,true);TextAt(g,"STEAM COMPANION",58,32,118,13,9,muted,true);
+   navigationRail.Select(NavRail(tab),ButtonNow);
+   foreach(string t in DashboardTabs){
+    string tt=t;RectangleF r=NavButton(t);bool on=tab==t;float progress=buttonFeedback.Progress("nav:"+t,ButtonNow);
+    ButtonArt.Paint(g,r,ButtonSurface,border,cyan,on,progress);
+    RectangleF pose=ButtonArt.Pose(r,progress);
+    TextAt(g,t,r.X+1,pose.Y,r.Width-2,pose.Height,13,on?cyan:white,true,true);
+    HitBox(r,()=>SetTab(tt),"nav:"+t);
+   }
+   RectangleF rail=navigationRail.Position(ButtonNow);
+   Rect(g,Color.FromArgb(48,cyan),rail.X-2,rail.Y-1,rail.Width+4,4,2);
+   Rect(g,cyan,rail.X,rail.Y,rail.Width,rail.Height,1);
+   bool active=running!=""&&settings.Selected==running;
+   RectangleF follow=new RectangleF(634,12,137,32);Color followAccent=active?green:gold;
+   string followKey=ButtonKey(follow);float followProgress=buttonFeedback.Progress(followKey,ButtonNow);
+   ButtonArt.Paint(g,follow,ButtonSurface,border,followAccent,settings.AutoFollow,followProgress);
+   RectangleF followPose=ButtonArt.Pose(follow,followProgress);
+   Rect(g,followAccent,followPose.X+8,followPose.Y+followPose.Height/2-4,8,8,4);
+   TextAt(g,active?"GAME RUNNING":settings.AutoFollow?(running!=""?"NEXT LAUNCH":"AUTO FOLLOW"):"PINNED GAME",follow.X+21,followPose.Y,follow.Width-24,followPose.Height,10.5f,followAccent,true);
+   HitBox(follow,()=>{PulseButton(followKey,follow);ToggleAutoFollow();},"header:follow");
+   Artwork headerArt=CurrentArt;Bitmap featured=headerArt==null?null:ArtworkScene.SceneImage(headerArt.Hero,headerArt.Cover);
+   if(tab=="Overview"&&featured!=null){
+    RectangleF art=OverviewTitleArt.Art,title=OverviewTitleArt.Title;
+    // A subdued matching crop fills the edges when the full image is portrait
+    // or unusually wide; the complete actual art remains bright in the center.
+    ArtworkPocket(g,featured,art.X,art.Y,art.Width,art.Height,0.57f,false);
+    GraphicsState saved=g.Save();
+    try{using(GraphicsPath path=Round(art.X,art.Y,art.Width,art.Height,6)){
+     g.SetClip(path,CombineMode.Intersect);g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+     OverviewTitleArt.Draw(g,featured,art,settings.VividLevel);
+    }}finally{g.Restore(saved);}
+    HairlineOutline(g,Mix(border,cyan,0.28f),art,6);
+    TextAt(g,NameFor(settings.Selected),title.X,title.Y,title.Width,title.Height,17,white,true,false,true);
+   }else{
+    bool hasCover=headerArt!=null&&headerArt.Cover!=null;if(hasCover)PaintArt(g,headerArt.Cover,773,6,28,42,false);
+    TextAt(g,NameFor(settings.Selected),hasCover?807:776,9,hasCover?303:334,37,19,white,true);
+   }
+   DrawButton(g,full?"Window":"Fullscreen",1115,12,95,32,ToggleFull);DrawButton(g,"×",1220,12,43,32,CloseFromHeader);
+   PaintThemeDivider(g,54);
   }
   void PaintDashboard(PaintEventArgs e){
    Graphics g=e.Graphics;
@@ -3993,6 +4147,11 @@ namespace AeroGuide {
    // of the second-screen dashboard for every animated frame.
    Rectangle clip=e.ClipRectangle;RectangleF repaint=WheelRepaintArea;
    RectangleF ap=AchievementPanelArea;
+   // Navigation/close/window pulses normally repaint just the header.
+   if(!startupReveal&&!storeFadeTimer.Enabled&&clip.Left>=Math.Floor(ox)-2&&clip.Right<=Math.Ceiling(ox+1280*scale)+2&&clip.Top>=Math.Floor(oy)-2&&clip.Bottom<=Math.Ceiling(oy+56*scale)){
+    hits.RemoveAll(h=>h.Rect.Bottom<=55);
+    PaintBackground(g,new RectangleF(0,0,1280,360));PaintDashboardHeader(g);PaintPadFocus(g);return;
+   }
    if(!startupReveal&&!storeFadeTimer.Enabled&&AchievementPanelVisible&&clip.Left>=Math.Floor(ox+ap.Left*scale)-1&&clip.Top>=Math.Floor(oy+ap.Top*scale)-1&&clip.Right<=Math.Ceiling(ox+ap.Right*scale)+4&&clip.Bottom<=Math.Ceiling(oy+ap.Bottom*scale)+4){
     hits.RemoveAll(h=>ap.Contains(h.Rect));PaintBackground(g,new RectangleF(0,0,1280,360));
     if(tab=="Overview"){Panel(g,16,64,392,250);PaintOverviewAchievements(g);}else PaintAchievements(g);
@@ -4007,36 +4166,8 @@ namespace AeroGuide {
    }
    hits.Clear();
    PaintBackground(g,new RectangleF(0,0,1280,360));
-   ArtworkScene.Chrome(g,new RectangleF(0,0,1280,55),bg,false);
    ArtworkScene.Chrome(g,new RectangleF(0,326,1280,34),bg,true);
-   // Brand and navigation
-   if(brandLogo!=null){PaintArt(g,brandLogo,15,8,38,38,false);}else{Rect(g,cyan,19,13,4,28,2);}
-   TextAt(g,"AEROGUIDE",57,8,120,26,19,white,true);TextAt(g,"STEAM COMPANION",58,32,118,13,9,muted,true);
-   string[] tabs=DashboardTabs;float tx=176;
-   foreach(string t in tabs){string tt=t;float w=t=="Achievements"?102:t=="Overview"?76:t=="Library"?63:t=="Intel"?45:66;bool on=tab==t;
-    if(on){Rect(g,Mix(panel,cyan,0.15f),tx,12,w,32,6);Fill(g,cyan,tx+9,41,w-18,2);}
-    TextAt(g,t,tx,12,w,32,13,on?cyan:muted,true,true);HitBox(new RectangleF(tx,12,w,32),()=>SetTab(tt));tx+=w+5;}
-   bool active=running!=""&&settings.Selected==running;
-   Rect(g,active?green:gold,634,24,8,8,4);TextAt(g,active?"GAME RUNNING":settings.AutoFollow?(running!=""?"NEXT LAUNCH":"AUTO FOLLOW"):"PINNED GAME",648,13,122,31,11,active?green:gold,true);HitBox(new RectangleF(634,12,137,32),ToggleAutoFollow);
-   Artwork headerArt=CurrentArt;Bitmap featured=headerArt==null?null:ArtworkScene.SceneImage(headerArt.Hero,headerArt.Cover);
-   if(tab=="Overview"&&featured!=null){
-    RectangleF art=OverviewTitleArt.Art,title=OverviewTitleArt.Title;
-    // A subdued matching crop fills the edges when the full image is portrait
-    // or unusually wide; the complete actual art remains bright in the center.
-    ArtworkPocket(g,featured,art.X,art.Y,art.Width,art.Height,0.57f,false);
-    GraphicsState saved=g.Save();
-    try{using(GraphicsPath path=Round(art.X,art.Y,art.Width,art.Height,6)){
-     g.SetClip(path,CombineMode.Intersect);g.InterpolationMode=InterpolationMode.HighQualityBicubic;
-     OverviewTitleArt.Draw(g,featured,art,settings.VividLevel);
-    }}finally{g.Restore(saved);}
-    HairlineOutline(g,Mix(border,cyan,0.28f),art,6);
-    TextAt(g,NameFor(settings.Selected),title.X,title.Y,title.Width,title.Height,17,white,true,false,true);
-   }else{
-    bool hasCover=headerArt!=null&&headerArt.Cover!=null;if(hasCover)PaintArt(g,headerArt.Cover,773,6,28,42,false);
-    TextAt(g,NameFor(settings.Selected),hasCover?807:776,9,hasCover?303:334,37,19,white,true);
-   }
-   DrawButton(g,full?"Window":"Fullscreen",1115,12,95,32,ToggleFull);DrawButton(g,"×",1220,12,43,32,Close);
-   PaintThemeDivider(g,54);
+   PaintDashboardHeader(g);
    if(tab=="Overview")PaintOverview(g);else if(tab=="Library")PaintLibrary(g);else if(tab=="Achievements")PaintAchievements(g);else if(tab=="Intel")PaintIntel(g);else if(tab=="Themes")PaintThemes(g);else PaintSettings(g);
    PaintThemeDivider(g,326);
    TextAt(g,padVisible?(padBrowser?"CONTROLLER · D-pad/stick browse  ·  A select  ·  LT/RT scroll  ·  X back  ·  B exit browser":"CONTROLLER · D-pad/stick move  ·  A select  ·  B back  ·  LB/RB tabs  ·  LT/RT cases"):status,18,332,620,23,11,padVisible?white:muted);
