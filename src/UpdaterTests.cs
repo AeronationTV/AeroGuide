@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.16"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.17"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -53,6 +53,82 @@ namespace AeroGuide {
    }
   }
   static Achievement Ach(string id,bool done){return new Achievement(){ApiName=id,Name=id,Done=done};}
+  static void CheckAchievementScrolling(){
+   var legacy=Store.Json().Deserialize<Settings>("{}");
+   Expect(!legacy.AchievementListView,"existing profiles keep paged achievements until list mode is selected");
+   legacy.AchievementListView=true;var restored=Store.Json().Deserialize<Settings>(Store.Json().Serialize(legacy));
+   Expect(restored.AchievementListView,"scrolling list preference survives app restarts");
+   var pins=new List<string>{"THREE","ONE"};
+   var all=new List<Achievement>{new Achievement(){ApiName="ONE"},new Achievement(){ApiName="TWO"},new Achievement(){ApiName="THREE"},new Achievement(){ApiName="FOUR"}};
+   var ordered=AchievementPinStore.Resolve(pins,all).Concat(AchievementPinStore.Remaining(pins,all,"All")).Select(a=>a.ApiName).ToArray();
+   Expect(ordered.SequenceEqual(new[]{"THREE","ONE","TWO","FOUR"}),"overview list prioritizes pins and still includes every remaining achievement once");
+   var motion=new AchievementScrollMotion();motion.Bounds(1200);motion.By(240);
+   bool bounded=true,monotone=true;
+   for(int i=0;i<100;i++){double old=motion.Position;motion.Advance(.016);if(motion.Position<old)monotone=false;if(motion.Position<0||motion.Position>motion.Maximum)bounded=false;}
+   Expect(bounded&&monotone&&motion.Position==240&&!motion.Moving,"mouse-wheel scrolling eases continuously to its exact target");
+   var slow=new AchievementScrollMotion();var fast=new AchievementScrollMotion();
+   slow.Bounds(1200);fast.Bounds(1200);slow.By(240);fast.By(240);
+   for(int i=0;i<10;i++)slow.Advance(.032);for(int i=0;i<20;i++)fast.Advance(.016);
+   Expect(Math.Abs(slow.Position-fast.Position)<.0001,"scrolling motion is independent of 30 or 60 FPS scheduling");
+   motion.Jump(1170);motion.Fling(1200);
+   for(int i=0;i<100;i++){motion.Advance(.016);if(motion.Position<0||motion.Position>1200)bounded=false;}
+   Expect(bounded&&motion.Position==1200&&!motion.Moving,"inertial touch scroll stops at the bottom without overshooting");
+   motion.Jump(20);motion.Fling(-1000);
+   for(int i=0;i<100;i++){motion.Advance(.016);if(motion.Position<0||motion.Position>1200)bounded=false;}
+   Expect(bounded&&motion.Position==0&&!motion.Moving,"inertial touch scroll stops cleanly at the top");
+   motion.Jump(400);motion.Reveal(520,553,117);Expect(motion.Target==436,"controller focus reveals offscreen row without page navigation");
+   motion.Jump(400);motion.Reveal(360,385,117);Expect(motion.Target==360,"controller can scroll up to an offscreen row");
+   motion.Jump(500);motion.Bounds(200);Expect(motion.Position==200&&motion.Target==200&&!motion.Moving,"shorter filtered list clamps its old offset");
+   motion.Reset();Expect(motion.Position==0&&motion.Maximum==0&&!motion.Moving,"tab and game changes clear obsolete scroll state");
+
+   var drag=new AchievementScrollGesture();var down=new PointF(150,205);
+   drag.Begin(down,1,0,false,0,"row");drag.Move(new PointF(151,206),1.04);
+   Expect(drag.Tap(new PointF(151,206))&&drag.Key=="row","small touch jitter remains a tap on the selected achievement");
+   drag.Move(new PointF(151,185),1.08);
+   Expect(drag.Moved&&!drag.Tap(new PointF(151,185))&&drag.ReleaseSpeed(1.09)>0,"vertical swipe scrolls rather than activating the row or pin");
+   drag.Move(down,1.12);Expect(!drag.Tap(down),"returning finger to original location after a drag cannot accidentally pin or expand");
+   Expect(drag.ReleaseSpeed(1.5)==0,"holding still before release cancels fling velocity");
+   drag.Cancel();Expect(!drag.Active&&!drag.Tap(down),"lost mouse capture cancels a gesture");
+   drag.Begin(down,2,0,true,5,null);Expect(!drag.Tap(down)&&drag.ReleaseSpeed(2.01)==0,"scrollbar interaction never activates an achievement");
+
+   foreach(bool overview in new[]{true,false}){
+    RectangleF viewport=AchievementScrollLayout.Viewport(overview),area=AchievementScrollLayout.RowsArea(viewport),rail=AchievementScrollLayout.Rail(viewport);
+    RectangleF footer=overview?AchievementDropdownLayout.OverviewFooter:AchievementDropdownLayout.FullFooter;
+    Expect(viewport.Contains(area)&&viewport.Contains(rail)&&!area.IntersectsWith(rail)&&!viewport.IntersectsWith(footer)&&rail.Width*2>=44,"list, scrollbar and footer use nonoverlapping native touch geometry");
+    if(!overview)Expect(!viewport.IntersectsWith(AchievementDropdownLayout.Pinned),"full achievements pinned column remains fixed outside the scroll viewport");
+    var progress=Enumerable.Repeat(0f,200).ToList();progress[4]=.5f;progress[5]=.5f;
+    float content;var rows=AchievementScrollLayout.Rows(viewport,progress,overview,out content);
+    float rowHeight=overview?AchievementDropdownLayout.CompactRow:AchievementDropdownLayout.WideRow;
+    float detail=overview?AchievementDropdownLayout.CompactDetail:AchievementDropdownLayout.WideDetail;
+    Expect(rows.Count==200&&Math.Abs(content-(200*rowHeight+199*AchievementDropdownLayout.Gap+detail))<.01,"expanded rows contribute their real animated height to scrollable content");
+    double maximum=content-viewport.Height;
+    var start=AchievementScrollLayout.Thumb(rail,content,viewport.Height,0);
+    var end=AchievementScrollLayout.Thumb(rail,content,viewport.Height,maximum);
+    Expect(start.Top==rail.Top&&Math.Abs(end.Bottom-rail.Bottom)<.001&&rail.Contains(start)&&rail.Contains(end)&&start.Height*2>=44,"scrollbar thumb maps full range and remains touch sized");
+    var middle=AchievementScrollLayout.Thumb(rail,content,viewport.Height,maximum*.5);
+    Expect(Math.Abs(AchievementScrollLayout.ThumbPosition(rail,middle.Height,maximum,middle.Top)-maximum*.5)<.01,"draggable thumb maps screen position to the list offset");
+    bool safe=true;int maxVisible=0;
+    foreach(double offset in new[]{0d,12d,100d,maximum*.5,maximum}){
+     int visible=0;
+     for(int i=0;i<rows.Count;i++){
+      var entry=AchievementScrollLayout.OnScreen(rows[i],viewport,offset);
+      if(!AchievementScrollLayout.Visible(entry,area))continue;
+      visible++;
+      var row=AchievementScrollLayout.HitClip(AchievementDropdownLayout.Toggle(entry.Row),viewport);
+      var pin=AchievementScrollLayout.HitClip(AchievementDropdownLayout.Pin(entry.Row),viewport);
+      if(row.Width>0&&row.Height>0&&(!area.Contains(row)||row.IntersectsWith(footer)||row.IntersectsWith(rail)))safe=false;
+      if(pin.Width>0&&pin.Height>0&&(!area.Contains(pin)||pin.IntersectsWith(footer)||pin.IntersectsWith(rail)))safe=false;
+     }
+     maxVisible=Math.Max(maxVisible,visible);
+    }
+    Expect(safe&&maxVisible<=6,"virtualized rows and clipped hit targets cannot extend into footer or scrollbar");
+    var last=AchievementScrollLayout.OnScreen(rows[199],viewport,maximum);
+    Expect(Math.Abs(last.Detail.Bottom-viewport.Bottom)<.001,"final achievement is fully reachable at end of list");
+    motion.Reset();motion.Bounds(maximum);motion.Jump(rows[4].Row.Top);
+    motion.Reveal(rows[5].Row.Top,rows[5].Detail.Bottom,viewport.Height);
+    Expect(motion.Target<=rows[5].Row.Top&&motion.Target+viewport.Height>=rows[5].Detail.Bottom-.01,"expanded description is automatically kept visible");
+   }
+  }
   static void CheckAchievementDropdowns(){
    var accordion=new AchievementAccordion();
    Expect(!accordion.Running&&accordion.Progress("FIRST",0)==0,"achievement dropdown starts closed");
@@ -860,24 +936,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.17/AeroGuide_v5.5.17_Windows_x64.msi";
-   Version current=new Version("5.5.16");
-   var release=ReleaseUpdater.Parse(Fixture("v5.5.17",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.5.17"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.5.16",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.18/AeroGuide_v5.5.18_Windows_x64.msi";
+   Version current=new Version("5.5.17");
+   var release=ReleaseUpdater.Parse(Fixture("v5.5.18",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.5.18"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.5.17",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.5.17",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.5.17",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.5.17","",url),"missing digest rejected");
-   Reject(Fixture("v5.5.17",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.5.17",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.5.17",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.5.17",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.5.17",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.5.17",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.5.17",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.5.18",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.5.18",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.5.18","",url),"missing digest rejected");
+   Reject(Fixture("v5.5.18",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.5.18",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.5.18",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.5.18",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.5.18",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.5.18",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.5.18",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.5.17",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.5.18",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");
@@ -897,6 +973,7 @@ namespace AeroGuide {
    CheckStartupLogo();
    CheckAchievementCelebrations();
    CheckAchievementDropdowns();
+   CheckAchievementScrolling();
    CheckLocalSteamAchievements();
    CheckController();
    CheckOwnedCatalog();
