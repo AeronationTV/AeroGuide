@@ -587,7 +587,9 @@ namespace AeroGuide {
      if(r.ToArgb()!=q.ToArgb())active++;
      if(!button.Contains(x,y)&&(r.ToArgb()!=Color.Black.ToArgb()||p.ToArgb()!=Color.Black.ToArgb()||q.ToArgb()!=Color.Black.ToArgb()))bounded=false;
     }
-    Expect(diff>150&&active>150&&bounded,"native beveled button, pressed sheen and selected accent render visibly within the original bounds");
+    Expect(diff>150,"native pressed sheen and compression are visible ("+diff+" changed pixels)");
+    Expect(active>150,"native selected bevel uses a distinct accent ("+active+" changed pixels)");
+    Expect(bounded,"native beveled button artwork stays inside the original touch rectangle");
    }
    bool contrast=true;
    foreach(string mode in MotionTheme.Modes)for(int i=0;i<36;i++){

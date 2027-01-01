@@ -920,7 +920,13 @@ namespace AeroGuide {
   }
   internal static void Paint(Graphics g,RectangleF bounds,Color surface,Color edge,Color accent,bool primary,float progress){
    if(bounds.Width<=2||bounds.Height<=2)return;
-   RectangleF r=Pose(bounds,progress);r.Inflate(-.8f,-.8f);
+   // GDI+ antialiasing can cover a neighboring pixel at a diagonal edge.
+   // Clip to the original control slot, even at fractional display scales.
+   GraphicsState outer=g.Save();
+   try{
+   g.SetClip(bounds,CombineMode.Intersect);
+   RectangleF r=Pose(bounds,progress);r.Inflate(-1.25f,-1.25f);
+   if(r.Width<=0||r.Height<=0)return;
    float depth=PressDepth(progress);
    Color top=Top(surface,accent,primary),bottom=ArtworkScene.Mix(Color.FromArgb(9,13,20),surface,.48f);
    if(primary)bottom=ArtworkScene.Mix(bottom,accent,.09f);
@@ -946,6 +952,7 @@ namespace AeroGuide {
     }finally{g.Restore(state);}
     using(Pen pen=new Pen(rim,.85f))g.DrawPath(pen,path);
    }
+   }finally{g.Restore(outer);}
   }
  }
  // Logical tracks share one UI render timer; no competing WM_TIMER callbacks.
