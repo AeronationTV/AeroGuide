@@ -1,10 +1,14 @@
-# AeroGuide v5.5.18 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.5.19 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
 **[Download the latest Windows package](https://github.com/AeronationTV/AeroGuide/releases/latest)** · [View release history](https://github.com/AeronationTV/AeroGuide/releases)
 
 AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed for the 2560 × 720 EDGE display.
+
+## Smoother tab motion and EDGE fullscreen protection (v5.5.19)
+
+Tab selection now samples animation timing only when a frame is painted, so a slow first layout does not skip the press, light sweep or sliding selection rail. Selected faces crossfade, rapid clicks retarget from visible positions/colors, and the shared render timer briefly prioritizes a small navigation-only repaint over ambient and case animations. Tab contents still switch immediately. Fullscreen registration is no longer repeated on ordinary activation or taskbar overlap: native shell window-state notifications and a 125 ms fallback guard reassert AeroGuide's own nonactivating topmost z-order when a visible taskbar actually overlaps the chosen monitor. Start/Search or a game on a different monitor no longer suppresses that repair. Intentional shell/other-app interaction on the EDGE, windowed mode, dialogs, iCUE handoff and the existing topmost opt-out remain respected. No global taskbar or Windows settings are changed.
 
 ## Refreshed buttons and animated navigation (v5.5.18)
 

@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.18"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.19"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -534,6 +534,18 @@ namespace AeroGuide {
    Expect(FullscreenWindowPolicy.CanRaise(true,true,false,true,true,false,false,false),"taskbar repair can run without activation while the game is foreground on another monitor");
    Expect(FullscreenWindowPolicy.CanRaise(true,true,false,true,true,true,true,false),"taskbar repair can run with AeroGuide itself foreground");
    Expect(!FullscreenWindowPolicy.CanRaise(true,false,false,true,true,true,true,false)&&!FullscreenWindowPolicy.CanRaise(true,true,true,true,true,true,true,false)&&!FullscreenWindowPolicy.CanRaise(true,true,false,false,true,true,true,false)&&!FullscreenWindowPolicy.CanRaise(true,true,false,true,true,false,true,false)&&!FullscreenWindowPolicy.CanRaise(true,true,false,true,true,true,true,true)&&!FullscreenWindowPolicy.CanRaise(true,true,false,true,false,false,false,false),"repair respects topmost opt-out, dialogs, no overlap, other foreground apps, Start/Search and unknown foreground");
+   Expect(FullscreenWindowPolicy.CanRaise(true,true,false,true,true,false,false,true),"Start/Search on another display does not suspend EDGE repair");
+   Expect(!FullscreenWindowPolicy.Occludes("Shell_SecondaryTrayWnd",true,new Rectangle(-2560,599,2560,1),edge)&&FullscreenWindowPolicy.Occludes("Shell_SecondaryTrayWnd",true,taskbar,edge),"guard ignores the auto-hide activation strip but repairs an actually occluding taskbar");
+   var registration=new FullscreenRegistration();IntPtr hwnd=new IntPtr(123);
+   Expect(registration.Due(hwnd,edge,0),"new fullscreen window needs one shell registration");
+   registration.Record(hwnd,edge,0,true);
+   Expect(!registration.Due(hwnd,edge,.2)&&!registration.Due(hwnd,edge,60),"successful registration is not repeated because focus or taskbar z-order changed");
+   var moved=new Rectangle(-2560,0,2560,720);
+   Expect(registration.Due(hwnd,moved,3),"a changed monitor rectangle warrants fresh registration");
+   registration.Record(hwnd,moved,3,false);
+   Expect(!registration.Due(hwnd,moved,3.1)&&registration.Due(hwnd,moved,5.1),"failed registration retries at a bounded cadence");
+   registration.Reset();Expect(registration.Marked==IntPtr.Zero&&registration.Due(hwnd,edge,5.2),"Explorer recreation or fullscreen exit clears registration for the next valid window");
+   Expect(FullscreenShell.GuardInterval<=150&&FullscreenShell.ForegroundEvent==3&&FullscreenShell.ShowEvent==0x8002&&FullscreenShell.ReorderEvent==0x8004&&FullscreenShell.LocationEvent==0x800B,"window state notifications have a subsecond fallback without input hooks");
    Expect((FullscreenWindowPolicy.RaiseFlags&FullscreenWindowPolicy.NoActivate)!=0&&(FullscreenWindowPolicy.RaiseFlags&FullscreenWindowPolicy.NoSize)!=0&&(FullscreenWindowPolicy.RaiseFlags&FullscreenWindowPolicy.NoMove)!=0&&System.Runtime.InteropServices.Marshal.SizeOf(typeof(FullscreenShell.NativeRect))==16,"native z-order repair explicitly avoids activation and bounds changes");
   }
   static void CheckSmoothMotion(){
@@ -575,6 +587,21 @@ namespace AeroGuide {
    Expect(crossing.X>a.X&&crossing.X<b.X&&crossing.Width<b.Width+13&&crossing.Width>b.Width,"selection rail eases both position and width");
    rail.Select(a,1.105);
    Expect(rail.Position(1.105)==crossing&&rail.Position(1.4)==a,"rapid tab reversal retargets continuously and lands exactly");
+   var clock=new ButtonPresentationClock();
+   clock.Start();clock.Present(10);Expect(clock.Now==0,"first destination paint begins at the start rather than skipping animation time");
+   clock.Present(10.35);Expect(Math.Abs(clock.Now-.024)<.000001,"a slow tab layout cannot skip the press or rail animation");
+   clock.Present(10.366);Expect(Math.Abs(clock.Now-.040)<.000001,"normal 16 ms presents preserve their actual cadence");
+   clock.Start();clock.Present(50);Expect(Math.Abs(clock.Now-.040)<.000001,"return from idle does not jump the animation clock");
+   var repeat=new ButtonFeedback();repeat.Press("nav:Library",0);
+   float samePose=repeat.Progress("nav:Library",.1);repeat.Press("nav:Library",.1);
+   Expect(repeat.Progress("nav:Library",.1)==samePose,"repeated presses never snap the same button back to its resting pose");
+   repeat.Restart("rail",.1);repeat.Advance(.24);
+   Expect(repeat.Running&&repeat.Progress("rail",.24)<1,"rail lifetime survives a rapid return to a button already releasing");
+   var blendRail=new NavigationRail();blendRail.Select(a,0);blendRail.Select(b,1);
+   float oldHighlight=blendRail.Highlight(a,1.105),newHighlight=blendRail.Highlight(b,1.105);
+   Expect(oldHighlight>.49&&oldHighlight<.51&&newHighlight>.49&&newHighlight<.51,"selected button faces crossfade instead of snapping");
+   blendRail.Select(a,1.105);
+   Expect(blendRail.Highlight(a,1.105)==oldHighlight&&blendRail.Highlight(b,1.105)==newHighlight&&blendRail.Highlight(a,1.4)==1&&blendRail.Highlight(b,1.4)==0,"rapid tab reversal preserves visible face colors and settles to the selected tab");
    Color surface=Color.FromArgb(24,30,42),edge=Color.FromArgb(45,58,75),accent=Color.FromArgb(100,228,235);
    using(var rest=new Bitmap(140,60))using(var pressed=new Bitmap(140,60))using(var selected=new Bitmap(140,60)){
     using(Graphics g=Graphics.FromImage(rest)){g.Clear(Color.Black);g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;ButtonArt.Paint(g,button,surface,edge,accent,false,1);}
@@ -976,24 +1003,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.19/AeroGuide_v5.5.19_Windows_x64.msi";
-   Version current=new Version("5.5.18");
-   var release=ReleaseUpdater.Parse(Fixture("v5.5.19",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.5.19"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.5.18",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.20/AeroGuide_v5.5.20_Windows_x64.msi";
+   Version current=new Version("5.5.19");
+   var release=ReleaseUpdater.Parse(Fixture("v5.5.20",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.5.20"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.5.19",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.5.19",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.5.19",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.5.19","",url),"missing digest rejected");
-   Reject(Fixture("v5.5.19",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.5.19",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.5.19",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.5.19",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.5.19",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.5.19",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.5.19",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.5.20",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.5.20",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.5.20","",url),"missing digest rejected");
+   Reject(Fixture("v5.5.20",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.5.20",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.5.20",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.5.20",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.5.20",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.5.20",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.5.20",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.5.19",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.5.20",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");

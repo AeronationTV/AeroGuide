@@ -41,7 +41,7 @@ namespace AeroGuide {
  }
  // Trusted update channel: no API key, cookies, arbitrary mirrors or user-supplied URLs.
  static class ReleaseUpdater {
-  public const string Current="5.5.18";
+  public const string Current="5.5.19";
   public const string Repository="AeronationTV/AeroGuide";
   public const string ReleasesPage="https://github.com/"+Repository+"/releases";
   const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
@@ -880,7 +880,12 @@ namespace AeroGuide {
  sealed class ButtonFeedback {
   internal const double Duration=.23;
   readonly Dictionary<string,double> presses=new Dictionary<string,double>();
-  internal void Press(string key,double now){presses[key]=now;}
+  internal void Press(string key,double now){
+   // Repeated taps during the same release never snap the pressed pose back to zero.
+   double prior;if(!presses.TryGetValue(key,out prior)||now-prior>=Duration)presses[key]=now;
+  }
+  internal void Restart(string key,double now){presses[key]=now;}
+  internal void Clear(){presses.Clear();}
   internal float Progress(string key,double now){
    double start;return presses.TryGetValue(key,out start)?(float)Math.Max(0,Math.Min(1,(now-start)/Duration)):1;
   }
@@ -891,13 +896,37 @@ namespace AeroGuide {
   }
   internal bool Running{get{return presses.Count>0;}}
  }
+ // Sample once per actually painted frame, not per expensive tab setup or
+ // unrelated timer tick. A slow initial content paint cannot skip the sweep.
+ sealed class ButtonPresentationClock {
+  internal const double MaxFrameStep=.024;
+  double value,lastWall;bool first=true;
+  internal double Now{get{return value;}}
+  internal void Start(){first=true;}
+  internal void Present(double wall){
+   if(first){first=false;lastWall=wall;return;}
+   value+=Math.Max(0,Math.Min(MaxFrameStep,wall-lastWall));lastWall=wall;
+  }
+ }
  sealed class NavigationRail {
   internal const double Duration=.21;
   RectangleF from,to;double start;bool initialized;
+  Dictionary<RectangleF,float> fromHighlights=new Dictionary<RectangleF,float>();
   internal void Select(RectangleF target,double now){
    if(!initialized){from=to=target;initialized=true;start=now-Duration;return;}
    if(to==target)return;
-   from=Position(now);to=target;start=now;
+   // Crossfade the old and new faces. Retarget from the last visible color
+   // values, even if the user moves through several tabs in one gesture.
+   var next=new Dictionary<RectangleF,float>();
+   foreach(RectangleF r in fromHighlights.Keys.Concat(new[]{to,target}).Distinct()){
+    float h=Highlight(r,now);if(h>0)next[r]=h;
+   }
+   fromHighlights=next;from=Position(now);to=target;start=now;
+  }
+  internal float Highlight(RectangleF target,double now){
+   float h;fromHighlights.TryGetValue(target,out h);
+   float t=MotionTiming.Smooth((now-start)/Duration);
+   return h+((target==to?1f:0f)-h)*t;
   }
   internal RectangleF Position(double now){
    float t=MotionTiming.Smooth((now-start)/Duration);
@@ -919,7 +948,11 @@ namespace AeroGuide {
    return ArtworkScene.Mix(ArtworkScene.Mix(Color.FromArgb(20,25,34),surface,.4f),primary?accent:Color.White,primary?.18f:.075f);
   }
   internal static void Paint(Graphics g,RectangleF bounds,Color surface,Color edge,Color accent,bool primary,float progress){
+   Paint(g,bounds,surface,edge,accent,primary?1f:0f,progress);
+  }
+  internal static void Paint(Graphics g,RectangleF bounds,Color surface,Color edge,Color accent,float selected,float progress){
    if(bounds.Width<=2||bounds.Height<=2)return;
+   selected=Math.Max(0,Math.Min(1,selected));
    // GDI+ antialiasing can cover a neighboring pixel at a diagonal edge.
    // Clip to the original control slot, even at fractional display scales.
    GraphicsState outer=g.Save();
@@ -928,17 +961,17 @@ namespace AeroGuide {
    RectangleF r=Pose(bounds,progress);r.Inflate(-1.25f,-1.25f);
    if(r.Width<=0||r.Height<=0)return;
    float depth=PressDepth(progress);
-   Color top=Top(surface,accent,primary),bottom=ArtworkScene.Mix(Color.FromArgb(9,13,20),surface,.48f);
-   if(primary)bottom=ArtworkScene.Mix(bottom,accent,.09f);
-   Color rim=primary?ArtworkScene.Mix(accent,Color.White,.12f):ArtworkScene.Mix(edge,Color.FromArgb(166,180,199),.35f);
+   Color top=ArtworkScene.Mix(Top(surface,accent,false),Top(surface,accent,true),selected),bottom=ArtworkScene.Mix(Color.FromArgb(9,13,20),surface,.48f);
+   bottom=ArtworkScene.Mix(bottom,accent,.09f*selected);
+   Color rim=ArtworkScene.Mix(ArtworkScene.Mix(edge,Color.FromArgb(166,180,199),.35f),ArtworkScene.Mix(accent,Color.White,.12f),selected);
    using(GraphicsPath path=Face(r)){
     using(LinearGradientBrush brush=new LinearGradientBrush(r,top,bottom,90f))g.FillPath(brush,path);
     GraphicsState state=g.Save();
     try{
      g.SetClip(path,CombineMode.Intersect);
-     using(Pen line=new Pen(Color.FromArgb(primary?116:54,primary?accent:Color.White),.8f))
+     using(Pen line=new Pen(Color.FromArgb((int)(54+62*selected),ArtworkScene.Mix(Color.White,accent,selected)),.8f))
       g.DrawLine(line,r.X+5,r.Y+1.3f,r.Right-2,r.Y+1.3f);
-     if(primary)using(Pen line=new Pen(Color.FromArgb(145,accent),1.2f))
+     if(selected>0)using(Pen line=new Pen(Color.FromArgb((int)(145*selected),accent),1.2f))
       g.DrawLine(line,r.X+2,r.Bottom-1.4f,r.Right-6,r.Bottom-1.4f);
      if(progress<1&&depth>0){
       float sweep=r.X-r.Width*.35f+r.Width*1.7f*MotionTiming.Smooth(progress);
@@ -1572,9 +1605,27 @@ namespace AeroGuide {
   internal static bool TaskbarOverlaps(string name,bool visible,Rectangle taskbar,Rectangle monitor){
    Rectangle overlap=Rectangle.Intersect(taskbar,monitor);return visible&&IsTaskbar(name)&&overlap.Width>0&&overlap.Height>0;
   }
-  internal static bool CanRaise(bool markedFullscreen,bool keepAbove,bool modal,bool overlap,bool knownForeground,bool foregroundOurs,bool foregroundTarget,bool shellInteraction){
-   return markedFullscreen&&keepAbove&&!modal&&overlap&&knownForeground&&!shellInteraction&&(foregroundOurs||!foregroundTarget);
+  internal static bool Occludes(string name,bool visible,Rectangle taskbar,Rectangle monitor){
+   Rectangle overlap=Rectangle.Intersect(taskbar,monitor);
+   // Ignore the collapsed one/two-pixel auto-hide activation strip.
+   return TaskbarOverlaps(name,visible,taskbar,monitor)&&Math.Min(overlap.Width,overlap.Height)>2;
   }
+  internal static bool CanRaise(bool markedFullscreen,bool keepAbove,bool modal,bool overlap,bool knownForeground,bool foregroundOurs,bool foregroundTarget,bool shellInteraction){
+   // A Start or Search surface on the MAIN monitor must not suspend the
+   // companion on EDGE. Only defer for shell/user interaction on EDGE itself.
+   return markedFullscreen&&keepAbove&&!modal&&overlap&&knownForeground&&!(shellInteraction&&foregroundTarget)&&(foregroundOurs||!foregroundTarget);
+  }
+ }
+ sealed class FullscreenRegistration {
+  IntPtr marked;Rectangle markedBounds;double lastAttempt=Double.NegativeInfinity;
+  internal IntPtr Marked{get{return marked;}}
+  internal bool Due(IntPtr hwnd,Rectangle bounds,double now){
+   return hwnd!=IntPtr.Zero&&(marked!=hwnd||markedBounds!=bounds)&&now-lastAttempt>=2;
+  }
+  internal void Record(IntPtr hwnd,Rectangle bounds,double now,bool succeeded){
+   lastAttempt=now;if(succeeded){marked=hwnd;markedBounds=bounds;}
+  }
+  internal void Reset(){marked=IntPtr.Zero;markedBounds=Rectangle.Empty;lastAttempt=Double.NegativeInfinity;}
  }
  static class FullscreenShell {
   [ComImport,Guid("602D4995-B13A-429B-A66E-1935E44F4317"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -1596,6 +1647,31 @@ namespace AeroGuide {
   [DllImport("user32.dll")]static extern bool GetWindowRect(IntPtr hwnd,out NativeRect rect);
   [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint processId);
   [DllImport("user32.dll",SetLastError=true)]static extern bool SetWindowPos(IntPtr hwnd,IntPtr insertAfter,int x,int y,int width,int height,uint flags);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string className,string caption);
+  [DllImport("user32.dll",EntryPoint="GetWindowLongW")]static extern int GetWindowLong(IntPtr hwnd,int index);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)]internal static extern uint RegisterWindowMessage(string name);
+  internal const int GuardInterval=125;
+  internal const uint ForegroundEvent=3,ShowEvent=0x8002,ReorderEvent=0x8004,LocationEvent=0x800B;
+  delegate void WinEventProc(IntPtr hook,uint evt,IntPtr hwnd,int objectId,int childId,uint thread,uint time);
+  [DllImport("user32.dll")]static extern IntPtr SetWinEventHook(uint first,uint last,IntPtr module,WinEventProc callback,uint process,uint thread,uint flags);
+  [DllImport("user32.dll")]static extern bool UnhookWinEvent(IntPtr hook);
+  // Out-of-context window-state notifications only. No input hooks, no process
+  // injection, and no changes to Explorer windows or taskbar preferences.
+  internal sealed class Watch : IDisposable {
+   readonly WinEventProc callback;readonly List<IntPtr> hooks=new List<IntPtr>();readonly Action changed;
+   internal Watch(Action notify){
+    changed=notify;callback=OnEvent;
+    foreach(uint evt in new[]{ForegroundEvent,ShowEvent,ReorderEvent,LocationEvent}){
+     IntPtr hook=SetWinEventHook(evt,evt,IntPtr.Zero,callback,0,0,2); // WINEVENT_OUTOFCONTEXT | SKIPOWNPROCESS
+     if(hook!=IntPtr.Zero)hooks.Add(hook);
+    }
+   }
+   void OnEvent(IntPtr hook,uint evt,IntPtr hwnd,int objectId,int childId,uint thread,uint time){
+    if(hwnd==IntPtr.Zero)return;
+    try{if(evt==ForegroundEvent||(objectId==0&&childId==0&&FullscreenWindowPolicy.IsTaskbar(ClassName(hwnd))))changed();}catch{}
+   }
+   public void Dispose(){foreach(IntPtr hook in hooks)UnhookWinEvent(hook);hooks.Clear();}
+  }
   internal static bool Mark(IntPtr hwnd,bool value){
    if(hwnd==IntPtr.Zero)return false;
    object shell=null;
@@ -1609,12 +1685,21 @@ namespace AeroGuide {
   internal static bool TaskbarAbove(IntPtr hwnd,Rectangle monitor){
    if(hwnd==IntPtr.Zero)return false;
    try{
-    // GW_HWNDPREV walks only the windows higher in the current z-order.
-    var seen=new HashSet<IntPtr>();
-    for(IntPtr w=GetWindow(hwnd,3);w!=IntPtr.Zero&&seen.Count<2048&&seen.Add(w);w=GetWindow(w,3)){
-     string name=ClassName(w);NativeRect rect;
-     if(FullscreenWindowPolicy.IsTaskbar(name)&&IsWindowVisible(w)&&GetWindowRect(w,out rect)&&FullscreenWindowPolicy.TaskbarOverlaps(name,true,rect.ToRectangle(),monitor))return true;
+    // Find only the shell taskbars touching this monitor first. This avoids
+    // GetClassName on thousands of unrelated windows every guard tick.
+    var candidates=new HashSet<IntPtr>();
+    foreach(string name in new[]{"Shell_TrayWnd","Shell_SecondaryTrayWnd"}){
+     IntPtr previous=IntPtr.Zero;
+     for(int i=0;i<32;i++){
+      IntPtr bar=FindWindowEx(IntPtr.Zero,previous,name,null);if(bar==IntPtr.Zero||bar==previous)break;previous=bar;
+      NativeRect rect;
+      if(IsWindowVisible(bar)&&GetWindowRect(bar,out rect)&&FullscreenWindowPolicy.Occludes(name,true,rect.ToRectangle(),monitor))candidates.Add(bar);
+     }
     }
+    if(candidates.Count==0)return false;
+    // GW_HWNDPREV walks only windows above AeroGuide.
+    var seen=new HashSet<IntPtr>();
+    for(IntPtr w=GetWindow(hwnd,3);w!=IntPtr.Zero&&seen.Count<2048&&seen.Add(w);w=GetWindow(w,3))if(candidates.Contains(w))return true;
    }catch{}
    return false;
   }
@@ -1630,10 +1715,13 @@ namespace AeroGuide {
    try{
     IntPtr fg=GetForegroundWindow();bool known=fg!=IntPtr.Zero,ours=known&&(fg==hwnd||GetAncestor(fg,2)==hwnd);
     bool same=known&&String.Equals(Screen.FromHandle(fg).DeviceName,target.DeviceName,StringComparison.OrdinalIgnoreCase);
-    bool shell=known&&ShellInteraction(fg);
+    // Only inspect shell processes if they are actually foreground on EDGE.
+    bool shell=known&&same&&ShellInteraction(fg);
     if(!FullscreenWindowPolicy.CanRaise(true,keepAbove,modal,overlap,known,ours,same,shell))return false;
-    // No activation, movement, resizing or changes to the taskbar itself.
-    return SetWindowPos(hwnd,new IntPtr(-1),0,0,0,0,FullscreenWindowPolicy.RaiseFlags);
+    // An already-topmost window must move to the TOP of its topmost band,
+    // not merely be assigned HWND_TOPMOST again below other topmost windows.
+    bool topmost=(GetWindowLong(hwnd,-20)&8)!=0; // GWL_EXSTYLE / WS_EX_TOPMOST
+    return SetWindowPos(hwnd,topmost?IntPtr.Zero:new IntPtr(-1),0,0,0,0,FullscreenWindowPolicy.RaiseFlags);
    }catch{return false;}
   }
  }
@@ -2571,6 +2659,15 @@ namespace AeroGuide {
   void AnimationFrame(object sender,EventArgs e){
    if(closing)return;
    AdvanceButtonFeedback();if(closing)return;
+   if(NavigationAnimating&&!StartupOverlay&&!startupReveal&&!storeFadeTimer.Enabled&&Visible&&!widgetHandoff&&WindowState!=FormWindowState.Minimized){
+    // Header and wheel damage used to merge into a near-full dashboard paint.
+    // Give the short navigation transition its own cheap header paint frames.
+    // Polling and new achievement notifications still remain independent.
+    lastCaseMotionTick=wheelClock.ElapsedMilliseconds;themeClock.Stop();
+    if(achievementTimer.Enabled)AchievementAnimationTick(sender,e);
+    if(animationTimer.Interval!=MotionTiming.FastFrame)animationTimer.Interval=MotionTiming.FastFrame;
+    return;
+   }
    // WinForms merges these invalidations into one paint. Sampling visual
    // tracks on the same cadence avoids redundant frames and phase tearing.
    if(achievementTimer.Enabled)AchievementAnimationTick(sender,e);
@@ -3076,7 +3173,7 @@ namespace AeroGuide {
     Bounds=FullscreenWindowPolicy.Bounds(screen.Bounds,screen.WorkingArea,full);
    }
    if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
-   TopMost=settings.Topmost;Show();Activate();RefreshFullscreen(true);GuideLayout();StoreLayout();
+   TopMost=settings.Topmost;Show();Activate();RefreshFullscreen();GuideLayout();StoreLayout();
    status="AeroGuide ready · iCUE shortcut "+settings.WidgetShortcut;Invalidate();
   }
   void MonitorEdgeHandoff(){
@@ -3126,7 +3223,7 @@ namespace AeroGuide {
     status="iCUE shortcut sent · "+chord.Display+" · "+accepted+" events accepted";Invalidate();
     if(returning)ScheduleEdgeReturn();
    }catch(Exception ex){
-    widgetHandoff=previousHandoff;TopMost=wasTop;RefreshFullscreen(true);status="iCUE shortcut not sent";widgetLastResult=ex.Message;
+    widgetHandoff=previousHandoff;TopMost=wasTop;RefreshFullscreen();status="iCUE shortcut not sent";widgetLastResult=ex.Message;
     MessageBox.Show(this,ex.Message,"XENEON EDGE",MessageBoxButtons.OK,MessageBoxIcon.Warning);Invalidate();
    }
   }
@@ -3840,33 +3937,61 @@ namespace AeroGuide {
   readonly Stopwatch launchClock=Stopwatch.StartNew();
   readonly System.Windows.Forms.Timer launchTimer=new System.Windows.Forms.Timer();
   bool scanQueued;string pendingLaunchId="";
-  IntPtr fullscreenMarkedHandle=IntPtr.Zero;
-  DateTime lastFullscreenMark=DateTime.MinValue;
-  bool repairingFullscreen=false;
+  readonly FullscreenRegistration fullscreenRegistration=new FullscreenRegistration();
+  readonly System.Windows.Forms.Timer fullscreenGuard=new System.Windows.Forms.Timer();
+  FullscreenShell.Watch fullscreenWatch;
+  bool repairingFullscreen=false,fullscreenRepairQueued=false;
+  double lastFullscreenRepair=Double.NegativeInfinity;
+  uint taskbarCreatedMessage;
   void ClearFullscreenMark(){
-   if(fullscreenMarkedHandle!=IntPtr.Zero){FullscreenShell.Mark(fullscreenMarkedHandle,false);fullscreenMarkedHandle=IntPtr.Zero;}
-   lastFullscreenMark=DateTime.MinValue;
+   if(fullscreenRegistration.Marked!=IntPtr.Zero)FullscreenShell.Mark(fullscreenRegistration.Marked,false);
+   fullscreenRegistration.Reset();lastFullscreenRepair=Double.NegativeInfinity;
   }
-  void RefreshFullscreen(bool forceMark=false){
-   if(repairingFullscreen||!IsHandleCreated)return;
+  void QueueFullscreenRepair(){
+   if(closing||!IsHandleCreated||fullscreenRepairQueued||!full||widgetHandoff)return;
+   fullscreenRepairQueued=true;
+   try{BeginInvoke((Action)(()=>{fullscreenRepairQueued=false;if(!closing)RefreshFullscreen();}));}
+   catch(InvalidOperationException){fullscreenRepairQueued=false;}
+  }
+  void StartFullscreenGuard(){
+   taskbarCreatedMessage=FullscreenShell.RegisterWindowMessage("TaskbarCreated");
+   try{fullscreenWatch=new FullscreenShell.Watch(QueueFullscreenRepair);}catch{}
+   // The event path handles foreground/shell notifications promptly. A
+   // lightweight fallback catches taskbar z-order changes without an event.
+   fullscreenGuard.Interval=FullscreenShell.GuardInterval;
+   fullscreenGuard.Tick+=(sender,args)=>RefreshFullscreen();fullscreenGuard.Start();
+  }
+  void StopFullscreenGuard(){
+   fullscreenGuard.Stop();fullscreenGuard.Dispose();
+   if(fullscreenWatch!=null){fullscreenWatch.Dispose();fullscreenWatch=null;}
+  }
+  protected override void WndProc(ref Message m){
+   base.WndProc(ref m);
+   if(taskbarCreatedMessage!=0&&(uint)m.Msg==taskbarCreatedMessage){
+    // Explorer restarted and no longer knows this fullscreen registration.
+    fullscreenRegistration.Reset();QueueFullscreenRepair();
+   }else if(m.Msg==0x007E||m.Msg==0x0006)QueueFullscreenRepair(); // display/activation
+  }
+  void RefreshFullscreen(){
+   if(repairingFullscreen||!IsHandleCreated||closing)return;
    bool minimized=WindowState==FormWindowState.Minimized;
    Screen target=full?Screen.AllScreens.FirstOrDefault(d=>d.DeviceName==settings.Display):null;
    bool wants=FullscreenWindowPolicy.WantsFullscreen(full,Visible,minimized,widgetHandoff,closing,target!=null);
-   if(!wants){ClearFullscreenMark();return;}
-   // Respect dialogs, the user's foreground Start/Search interaction, and
-   // update/iCUE handoffs; never force-focus the dashboard over a game.
+   if(!wants){if(fullscreenRegistration.Marked!=IntPtr.Zero)ClearFullscreenMark();return;}
    if(installingUpdate||!Enabled||!FullscreenShell.IsWindowEnabled(Handle)||ModalOpen())return;
    repairingFullscreen=true;
    try{
-    if(WindowState==FormWindowState.Maximized){WindowState=FormWindowState.Normal;forceMark=true;}
-    if(Bounds!=target.Bounds){Bounds=target.Bounds;forceMark=true;}
-    bool overlap=settings.Topmost&&FullscreenShell.TaskbarAbove(Handle,target.Bounds);
-    bool retry=(fullscreenMarkedHandle!=Handle||overlap)&&(DateTime.UtcNow-lastFullscreenMark).TotalSeconds>=4;
-    if(forceMark||retry){
-     lastFullscreenMark=DateTime.UtcNow;
-     if(FullscreenShell.Mark(Handle,true))fullscreenMarkedHandle=Handle;
+    if(WindowState==FormWindowState.Maximized)WindowState=FormWindowState.Normal;
+    if(Bounds!=target.Bounds)Bounds=target.Bounds;
+    // Mark only for a new handle/monitor or Explorer restart; repeated
+    // MarkFullscreenWindow on every activation/overlap makes Explorer
+    // toggle its own taskbar z-order against an unfocused companion.
+    double now=wheelClock.Elapsed.TotalSeconds;
+    if(fullscreenRegistration.Due(Handle,target.Bounds,now))
+     fullscreenRegistration.Record(Handle,target.Bounds,now,FullscreenShell.Mark(Handle,true));
+    if(settings.Topmost&&now-lastFullscreenRepair>=.09&&FullscreenShell.TaskbarAbove(Handle,target.Bounds)){
+     lastFullscreenRepair=now;FullscreenShell.TryRepair(Handle,target,true,false,true);
     }
-    if(overlap)FullscreenShell.TryRepair(Handle,target,settings.Topmost,false,true);
    }finally{repairingFullscreen=false;}
   }
   protected override void OnHandleDestroyed(EventArgs e){ClearFullscreenMark();base.OnHandleDestroyed(e);}
@@ -3878,14 +4003,14 @@ namespace AeroGuide {
    try{brandIconStream=new MemoryStream(Convert.FromBase64String(Brand.IconData));brandWindowIcon=new System.Drawing.Icon(brandIconStream,64,64);Icon=brandWindowIcon;brandLogo=brandWindowIcon.ToBitmap();}catch{}
    FormClosed+=(sender,args)=>{DisposeEdgeTray();if(brandLogo!=null)brandLogo.Dispose();if(brandWindowIcon!=null)brandWindowIcon.Dispose();if(brandIconStream!=null)brandIconStream.Dispose();};
    SelectDisplay();MouseDown+=ClickAt;localAchievementTimer.Interval=LocalSteamAchievementReader.PollMilliseconds;localAchievementTimer.Tick+=LocalAchievementTick;padTimer.Interval=30;padTimer.Tick+=PollPad;padTimer.Start();
-   Activated+=(sender,args)=>{if(widgetHandoff&&(DateTime.UtcNow-lastWidgetRequest).TotalSeconds>1&&WidgetReturnScreen()!=null){RestoreEdgeDashboard(false);}else RefreshFullscreen(true);};
+   Activated+=(sender,args)=>{if(widgetHandoff&&(DateTime.UtcNow-lastWidgetRequest).TotalSeconds>1&&WidgetReturnScreen()!=null){RestoreEdgeDashboard(false);}else QueueFullscreenRepair();};
    MouseMove+=(s,e)=>{PointF p=DesignPoint(e.Location);if(achievementListGesture.Active){MoveAchievementList(p);Cursor=Cursors.Hand;}else if(wheelDragging){WheelMove(p);Cursor=Cursors.Hand;}else Cursor=hits.Any(h=>h.Rect.Contains(p))||(AchievementListActive&&AchievementListViewport.Contains(p))||(WheelShown&&WheelTouchArea.Contains(p))?Cursors.Hand:Cursors.Default;};
    MouseUp+=(s,e)=>{if(achievementListGesture.Active)EndAchievementList(DesignPoint(e.Location));else if(wheelDragging)WheelEnd(DesignPoint(e.Location));};
    MouseCaptureChanged+=(s,e)=>{if(achievementListGesture.Active&&!Capture){achievementListGesture.Cancel();InvalidateAchievementPanel();}if(wheelDragging&&!Capture){wheelDragging=false;wheelTarget=Math.Round(wheelPosition);ResetWheelIdle();}};
    MouseWheel+=(s,e)=>{PointF p=DesignPoint(e.Location);if(AchievementListActive&&AchievementListViewport.Contains(p)&&e.Delta!=0){if(padVisible||padBrowser)PadReset(true);ScrollAchievementList(-e.Delta/120.0*(tab=="Overview"?84:108));}else if(WheelShown&&WheelRepaintArea.Contains(p)&&e.Delta!=0)MoveWheel(e.Delta>0?-1:1);};
    animationTimer.Interval=MotionTiming.FastFrame;animationTimer.Tick+=AnimationFrame;animationTimer.Start();
    KeyDown+=(s,e)=>{if(StartupOverlay){AdvanceStartup();e.Handled=true;return;}if(guideView!=null&&guideView.ContainsFocus||storeView!=null&&storeView.ContainsFocus)return;if(e.KeyCode==Keys.F11){ToggleFull();e.Handled=true;}if(e.KeyCode==Keys.Escape){if(StoreActive)ToggleLibraryStore();else if(!storeFadeTimer.Enabled){if(full)ToggleFull();else Close();}e.Handled=true;}};
-   launchTimer.Interval=250;launchTimer.Tick+=(s,e)=>ObserveLaunch(true);tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{InitEdgeTray();RefreshFullscreen(true);BeginStartup();ConfigureThemeAnimation();ObserveLaunch(false);StartScan();launchTimer.Start();localAchievementTimer.Start();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>{GuideLayout();StoreLayout();};FormClosing+=(s,e)=>{if(installingUpdate){if(updateCancel!=null)updateCancel.Cancel();e.Cancel=true;updateMessage="Canceling update…";Invalidate();return;}closing=true;ClearFullscreenMark();themeTimer.Stop();themeClock.Stop();launchTimer.Stop();launchTimer.Dispose();localAchievementTimer.Stop();localAchievementTimer.Dispose();achievementTimer.Stop();celebrationTimer.Stop();padTimer.Stop();padTimer.Dispose();ExitPadBrowser();tick.Stop();animationTimer.Stop();animationTimer.Dispose();StopStoreFade();Save();wheelFrame.Dispose();wheelCovers.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(storeView!=null){try{storeView.Dispose();}catch{}storeView=null;}storeCore=null;if(panorama!=null){panorama.Dispose();panorama=null;}if(ambientRaster!=null){ambientRaster.Dispose();ambientRaster=null;}ClearPocketRasters();ClearLibraryTiles();foreach(Artwork a in artCache.Values)a.Dispose();};
+   launchTimer.Interval=250;launchTimer.Tick+=(s,e)=>ObserveLaunch(true);tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{InitEdgeTray();StartFullscreenGuard();RefreshFullscreen();BeginStartup();ConfigureThemeAnimation();ObserveLaunch(false);StartScan();launchTimer.Start();localAchievementTimer.Start();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>{GuideLayout();StoreLayout();};FormClosing+=(s,e)=>{if(installingUpdate){if(updateCancel!=null)updateCancel.Cancel();e.Cancel=true;updateMessage="Canceling update…";Invalidate();return;}closing=true;StopFullscreenGuard();ClearFullscreenMark();themeTimer.Stop();themeClock.Stop();launchTimer.Stop();launchTimer.Dispose();localAchievementTimer.Stop();localAchievementTimer.Dispose();achievementTimer.Stop();celebrationTimer.Stop();padTimer.Stop();padTimer.Dispose();ExitPadBrowser();tick.Stop();animationTimer.Stop();animationTimer.Dispose();StopStoreFade();Save();wheelFrame.Dispose();wheelCovers.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(storeView!=null){try{storeView.Dispose();}catch{}storeView=null;}storeCore=null;if(panorama!=null){panorama.Dispose();panorama=null;}if(ambientRaster!=null){ambientRaster.Dispose();ambientRaster=null;}ClearPocketRasters();ClearLibraryTiles();foreach(Artwork a in artCache.Values)a.Dispose();};
   }
   void SelectDisplay(){
    Screen[] screens=Screen.AllScreens;Screen screen=screens.FirstOrDefault(s=>s.DeviceName==settings.Display);
@@ -3893,9 +4018,9 @@ namespace AeroGuide {
    if(screen==null)screen=screens.FirstOrDefault(s=>!s.Primary && s.Bounds.Width/(double)Math.Max(s.Bounds.Height,1)>2.8);
    if(screen==null)screen=Screen.PrimaryScreen;
    settings.Display=screen.DeviceName;Bounds=FullscreenWindowPolicy.Bounds(screen.Bounds,screen.WorkingArea,full);
-   if(Visible&&IsHandleCreated)RefreshFullscreen(true);
+   if(Visible&&IsHandleCreated)RefreshFullscreen();
   }
-  void ToggleFull(){ClearFullscreenMark();full=!full;WindowState=FormWindowState.Normal;FormBorderStyle=full?FormBorderStyle.None:FormBorderStyle.Sizable;SelectDisplay();RefreshFullscreen(true);Invalidate();}
+  void ToggleFull(){ClearFullscreenMark();full=!full;WindowState=FormWindowState.Normal;FormBorderStyle=full?FormBorderStyle.None:FormBorderStyle.Sizable;SelectDisplay();RefreshFullscreen();Invalidate();}
   void Save(){try{Store.Save(settings);lastSave=DateTime.Now;}catch(Exception e){status="Save failed: "+e.Message;}}
   Profile ProfileFor(string id){
    if(String.IsNullOrEmpty(id))return null;
@@ -3969,7 +4094,7 @@ namespace AeroGuide {
    });
   }
   void OnTick(object sender,EventArgs e){
-   MonitorEdgeHandoff();RefreshFullscreen();
+   MonitorEdgeHandoff();
    if(tab=="Library"&&!storeMode&&settings.LibraryAllGames)RefreshOwnedLibrary(false);
    if(settings.AutoUpdate&&DateTime.UtcNow>=nextUpdateCheck)CheckForUpdate(false);
    DateTime now=DateTime.Now;int secs=(int)Math.Max(0,Math.Min(5,(now-lastTick).TotalSeconds));lastTick=now;
@@ -4015,29 +4140,50 @@ namespace AeroGuide {
    }
   }
   readonly ButtonFeedback buttonFeedback=new ButtonFeedback();
-  readonly NavigationRail navigationRail=new NavigationRail();
-  double closeAfterButton=0;RectangleF buttonDamage=RectangleF.Empty;
-  double ButtonNow{get{return wheelClock.Elapsed.TotalSeconds;}}
+  NavigationRail navigationRail=new NavigationRail();
+  readonly ButtonPresentationClock buttonClock=new ButtonPresentationClock();
+  static readonly RectangleF NavigationDamage=new RectangleF(174,9,450,42);
+  double closeAfterButton=0,navAnimationUntil=0;RectangleF buttonDamage=RectangleF.Empty;
+  double ButtonNow{get{return buttonClock.Now;}}
+  double ButtonWall{get{return wheelClock.Elapsed.TotalSeconds;}}
+  bool NavigationAnimating{get{return buttonFeedback.Running&&ButtonNow<navAnimationUntil;}}
   Color ButtonSurface{get{return AnimatedStyle?MotionTheme.Button(settings.AnimatedTheme):panel;}}
   string ButtonKey(RectangleF r){return (StoreActive?"Store":tab)+":"+r.X.ToString(CultureInfo.InvariantCulture)+":"+r.Y.ToString(CultureInfo.InvariantCulture);}
   void PulseButton(string key,RectangleF damage){
+   if(!buttonFeedback.Running)buttonClock.Start();
    buttonFeedback.Press(key,ButtonNow);
-   buttonDamage=buttonDamage.IsEmpty?damage:RectangleF.Union(buttonDamage,damage);WakeAnimation();
+   buttonDamage=buttonDamage.IsEmpty?damage:RectangleF.Union(buttonDamage,damage);
+   if(key.StartsWith("nav:",StringComparison.Ordinal)){
+    navAnimationUntil=ButtonNow+ButtonFeedback.Duration;buttonFeedback.Restart("rail",ButtonNow);
+    if(animationTimer.Interval!=MotionTiming.FastFrame)animationTimer.Interval=MotionTiming.FastFrame;
+   }else WakeAnimation();
   }
-  void CloseFromHeader(){if(closeAfterButton==0){closeAfterButton=ButtonNow+.16;WakeAnimation();}}
+  void CloseFromHeader(){if(closeAfterButton==0){closeAfterButton=ButtonWall+.16;WakeAnimation();}}
+  Rectangle ButtonDeviceDamage(){
+   if(buttonDamage.IsEmpty||ClientSize.Width<=0||ClientSize.Height<=0)return Rectangle.Empty;
+   float sc=StoreViewport.Scale(ClientSize);if(sc<=0)return Rectangle.Empty;
+   float x=StoreActive?0:(ClientSize.Width-1280*sc)/2,y=StoreActive?0:(ClientSize.Height-360*sc)/2;
+   RectangleF damage=buttonDamage;damage.Inflate(1,1);
+   if(StoreActive)damage=RectangleF.Intersect(damage,new RectangleF(0,0,ClientSize.Width/sc,StoreViewport.ToolbarHeight));
+   if(damage.Width<=0||damage.Height<=0)return Rectangle.Empty;
+   return Rectangle.FromLTRB((int)Math.Floor(x+damage.X*sc),(int)Math.Floor(y+damage.Y*sc),
+    (int)Math.Ceiling(x+damage.Right*sc),(int)Math.Ceiling(y+damage.Bottom*sc));
+  }
   void AdvanceButtonFeedback(){
-   bool redraw=buttonFeedback.Advance(ButtonNow);
-   RectangleF damage=buttonDamage;if(!buttonFeedback.Running)buttonDamage=RectangleF.Empty;
-   if(closeAfterButton>0&&ButtonNow>=closeAfterButton){closeAfterButton=0;Close();return;}
-   if(!redraw||damage.IsEmpty||!Visible||widgetHandoff||WindowState==FormWindowState.Minimized||StartupOverlay||scale<=0)return;
-   // Invalidate the actual control and selection rail bounds, including
-   // the final resting frame. Never shrink the touch/controller targets.
-   damage.Inflate(1,1);
-   if(StoreActive)damage=RectangleF.Intersect(damage,new RectangleF(0,0,ClientSize.Width/scale,StoreViewport.ToolbarHeight));
-   if(damage.Width<=0||damage.Height<=0)return;
-   Rectangle device=Rectangle.FromLTRB((int)Math.Floor(ox+damage.X*scale),(int)Math.Floor(oy+damage.Y*scale),
-    (int)Math.Ceiling(ox+damage.Right*scale),(int)Math.Ceiling(oy+damage.Bottom*scale));
-   Invalidate(device);
+   if(closeAfterButton>0&&ButtonWall>=closeAfterButton){closeAfterButton=0;Close();return;}
+   if(!buttonFeedback.Running)return;
+   if(!Visible||widgetHandoff||WindowState==FormWindowState.Minimized||StartupOverlay){
+    buttonFeedback.Clear();buttonDamage=RectangleF.Empty;
+    // Settle an offscreen rail rather than resume a stale movement on return.
+    buttonClock.Start();navigationRail=new NavigationRail();navAnimationUntil=0;return;
+   }
+   Rectangle damage=ButtonDeviceDamage();
+   buttonFeedback.Advance(ButtonNow);
+   // A newly selected tab may hide a previously clicked toolbar. Do not
+   // keep an unpresentable pulse alive when switching to Store mode.
+   if(damage.IsEmpty){buttonFeedback.Clear();navAnimationUntil=0;}
+   if(!buttonFeedback.Running)buttonDamage=RectangleF.Empty;
+   if(!damage.IsEmpty)Invalidate(damage);
   }
   void StyledButton(Graphics g,string t,RectangleF r,Action a,bool primary,string focusKey,float size,float pad){
    string key=ButtonKey(r);bool animate=r.Y<140;
@@ -4080,9 +4226,31 @@ namespace AeroGuide {
   }
   void DrawLabel(Graphics g,string t,float x,float y,float w){TextAt(g,t,x,y,w,20,11,muted,true);}
   void Bar(Graphics g,float x,float y,float w,int done,int total,Color color){Rect(g,ColorTranslator.FromHtml("#20313E"),x,y,w,6,3);if(total>0&&done>0)Rect(g,color,x,y,w*Math.Min(1,done/(float)total),6,3);}
-  void SetTab(string s){if(Array.IndexOf(DashboardTabs,s)>=0){navigationRail.Select(NavRail(tab),ButtonNow);navigationRail.Select(NavRail(s),ButtonNow);PulseButton("nav:"+s,new RectangleF(174,9,450,42));}if(tab!=s){ResetAchievementDropdown();ResetAchievementScroll();}ExitPadBrowser();padFocus=null;padFocusKey=null;hits.Clear();if(wheelDragging){wheelDragging=false;Capture=false;wheelTarget=Math.Round(wheelPosition);}StopStoreFade();tab=s;storeMode=false;RefreshWheelGames();GuideLayout();StoreLayout();if(s=="Library"&&settings.LibraryAllGames)RefreshOwnedLibrary(false);if(WheelShown){ResetWheelIdle();EnsureWheelImages();}Invalidate();}
+  void SetTab(string s){
+   if(Array.IndexOf(DashboardTabs,s)<0)return;
+   bool changed=tab!=s||StoreActive;
+   if(!changed){PulseButton("nav:"+s,NavigationDamage);return;}
+   // Prepare destination before the first animation frame is presented;
+   // avoid rebuilding the wheel on unrelated tabs or on repeated selection.
+   navigationRail.Select(NavRail(tab),ButtonNow);navigationRail.Select(NavRail(s),ButtonNow);
+   ResetAchievementDropdown();ResetAchievementScroll();ExitPadBrowser();padFocus=null;padFocusKey=null;hits.Clear();
+   if(wheelDragging){wheelDragging=false;Capture=false;wheelTarget=Math.Round(wheelPosition);}
+   StopStoreFade();tab=s;storeMode=false;
+   GuideLayout();StoreLayout();if(WheelShown||tab=="Overview"||wheelCollectionIsLibrary)RefreshWheelGames();
+   PulseButton("nav:"+s,NavigationDamage);
+   if(WheelShown)ResetWheelIdle();
+   Invalidate();
+   // Account refresh and artwork prefetch are not on the input/render path.
+   string destination=s;
+   try{BeginInvoke((Action)(()=>{
+    if(closing||tab!=destination||StoreActive)return;
+    if(destination=="Library"&&settings.LibraryAllGames)RefreshOwnedLibrary(false);
+    if(WheelShown)EnsureWheelImages();
+   }));}catch(InvalidOperationException){}
+  }
   protected override void OnPaint(PaintEventArgs e){
    base.OnPaint(e);long started=Stopwatch.GetTimestamp();
+   if(buttonFeedback.Running&&ButtonDeviceDamage().IntersectsWith(e.ClipRectangle))buttonClock.Present(ButtonWall);
    try{PaintDashboard(e);}
    finally{
     if(!StoreActive&&!closing){
@@ -4093,22 +4261,25 @@ namespace AeroGuide {
     }
    }
   }
-  void PaintDashboardHeader(Graphics g){
-   ArtworkScene.Chrome(g,new RectangleF(0,0,1280,55),bg,false);
-   // Brand and navigation
-   if(brandLogo!=null){PaintArt(g,brandLogo,15,8,38,38,false);}else{Rect(g,cyan,19,13,4,28,2);}
-   TextAt(g,"AEROGUIDE",57,8,120,26,19,white,true);TextAt(g,"STEAM COMPANION",58,32,118,13,9,muted,true);
+  void PaintNavigation(Graphics g){
    navigationRail.Select(NavRail(tab),ButtonNow);
    foreach(string t in DashboardTabs){
-    string tt=t;RectangleF r=NavButton(t);bool on=tab==t;float progress=buttonFeedback.Progress("nav:"+t,ButtonNow);
-    ButtonArt.Paint(g,r,ButtonSurface,border,cyan,on,progress);
+    string tt=t;RectangleF r=NavButton(t);float selected=navigationRail.Highlight(NavRail(t),ButtonNow),progress=buttonFeedback.Progress("nav:"+t,ButtonNow);
+    ButtonArt.Paint(g,r,ButtonSurface,border,cyan,selected,progress);
     RectangleF pose=ButtonArt.Pose(r,progress);
-    TextAt(g,t,r.X+1,pose.Y,r.Width-2,pose.Height,13,on?cyan:white,true,true);
+    TextAt(g,t,r.X+1,pose.Y,r.Width-2,pose.Height,13,Mix(white,cyan,selected),true,true);
     HitBox(r,()=>SetTab(tt),"nav:"+t);
    }
    RectangleF rail=navigationRail.Position(ButtonNow);
    Rect(g,Color.FromArgb(48,cyan),rail.X-2,rail.Y-1,rail.Width+4,4,2);
    Rect(g,cyan,rail.X,rail.Y,rail.Width,rail.Height,1);
+  }
+  void PaintDashboardHeader(Graphics g){
+   ArtworkScene.Chrome(g,new RectangleF(0,0,1280,55),bg,false);
+   // Brand and navigation
+   if(brandLogo!=null){PaintArt(g,brandLogo,15,8,38,38,false);}else{Rect(g,cyan,19,13,4,28,2);}
+   TextAt(g,"AEROGUIDE",57,8,120,26,19,white,true);TextAt(g,"STEAM COMPANION",58,32,118,13,9,muted,true);
+   PaintNavigation(g);
    bool active=running!=""&&settings.Selected==running;
    RectangleF follow=new RectangleF(634,12,137,32);Color followAccent=active?green:gold;
    string followKey=ButtonKey(follow);float followProgress=buttonFeedback.Progress(followKey,ButtonNow);
@@ -4154,6 +4325,13 @@ namespace AeroGuide {
    // of the second-screen dashboard for every animated frame.
    Rectangle clip=e.ClipRectangle;RectangleF repaint=WheelRepaintArea;
    RectangleF ap=AchievementPanelArea;
+   // A rail-only frame must not re-fit the title artwork or rebuild body hit targets.
+   RectangleF navClip=NavigationDamage;navClip.Inflate(2,2);
+   if(!startupReveal&&!storeFadeTimer.Enabled&&clip.Left>=Math.Floor(ox+navClip.Left*scale)&&clip.Right<=Math.Ceiling(ox+navClip.Right*scale)&&clip.Top>=Math.Floor(oy+navClip.Top*scale)&&clip.Bottom<=Math.Ceiling(oy+navClip.Bottom*scale)){
+    hits.RemoveAll(h=>h.Key!=null&&h.Key.StartsWith("nav:",StringComparison.Ordinal));
+    PaintBackground(g,navClip);ArtworkScene.Chrome(g,new RectangleF(0,0,1280,55),bg,false);
+    PaintNavigation(g);PaintPadFocus(g);return;
+   }
    // Navigation/close/window pulses normally repaint just the header.
    if(!startupReveal&&!storeFadeTimer.Enabled&&clip.Left>=Math.Floor(ox)-2&&clip.Right<=Math.Ceiling(ox+1280*scale)+2&&clip.Top>=Math.Floor(oy)-2&&clip.Bottom<=Math.Ceiling(oy+56*scale)){
     hits.RemoveAll(h=>h.Rect.Bottom<=55);
@@ -4646,7 +4824,7 @@ namespace AeroGuide {
    Panel(g,16,64,604,250);Panel(g,632,64,632,250);DrawLabel(g,"DISPLAY & BEHAVIOR",30,76,300);
    DrawButton(g,"iCUE shortcut",434,71,170,27,()=>ConfigureEdgeShortcut());
    TextAt(g,"Display: "+settings.Display,30,101,380,29,16,white,true);DrawButton(g,"Choose display",434,101,170,29,ChooseDisplay,true);
-   TextAt(g,"Keep dashboard above other windows",30,136,360,28,14,white);DrawButton(g,settings.Topmost?"ON":"OFF",434,136,170,28,()=>{settings.Topmost=!settings.Topmost;TopMost=!widgetHandoff&&settings.Topmost;RefreshFullscreen(true);Save();},settings.Topmost);
+   TextAt(g,"Keep dashboard above other windows",30,136,360,28,14,white);DrawButton(g,settings.Topmost?"ON":"OFF",434,136,170,28,()=>{settings.Topmost=!settings.Topmost;TopMost=!widgetHandoff&&settings.Topmost;RefreshFullscreen();Save();},settings.Topmost);
    TextAt(g,"Follow the running Steam game",30,169,360,28,14,white);DrawButton(g,settings.AutoFollow?"ON":"OFF",434,169,170,28,ToggleAutoFollow,settings.AutoFollow);
    TextAt(g,"Hide secret achievement spoilers",30,202,360,28,14,white);DrawButton(g,settings.SpoilerSafe?"ON":"OFF",434,202,170,28,()=>{settings.SpoilerSafe=!settings.SpoilerSafe;ResetAchievementDropdown();Save();},settings.SpoilerSafe);
    TextAt(g,"Controller navigation (XInput)",30,235,380,28,14,white);DrawButton(g,settings.ControllerEnabled?(padConnected?"ON · Connected":"ON"):"OFF",434,235,170,28,TogglePad,settings.ControllerEnabled);
