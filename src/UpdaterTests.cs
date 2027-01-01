@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.15"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.16"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -53,6 +53,86 @@ namespace AeroGuide {
    }
   }
   static Achievement Ach(string id,bool done){return new Achievement(){ApiName=id,Name=id,Done=done};}
+  static void CheckAchievementDropdowns(){
+   var accordion=new AchievementAccordion();
+   Expect(!accordion.Running&&accordion.Progress("FIRST",0)==0,"achievement dropdown starts closed");
+   accordion.Toggle("FIRST",1);
+   Expect(accordion.Running&&accordion.Progress("FIRST",1)==0&&Math.Abs(accordion.Progress("FIRST",1.12)-.5f)<.00001,"tap reveals description with time-based smootherstep");
+   accordion.Advance(1.3);Expect(!accordion.Running&&accordion.Progress("FIRST",1.3)==1,"dropdown settles fully open");
+   accordion.Toggle("SECOND",2);
+   bool smooth=true;
+   for(int i=0;i<=24;i++){
+    double now=2+i*.01;float first=accordion.Progress("FIRST",now),second=accordion.Progress("SECOND",now);
+    if(Math.Abs(first+second-1)>.00001||first<0||second<0||first>1||second>1)smooth=false;
+   }
+   Expect(smooth,"switching achievements retracts one and expands the other within a single height budget");
+   float mid=accordion.Progress("SECOND",2.1);
+   accordion.Toggle("SECOND",2.1);
+   Expect(Math.Abs(accordion.Progress("SECOND",2.1)-mid)<.00001,"rapid second tap reverses without a positional jump");
+   accordion.Advance(2.4);
+   Expect(accordion.Target==""&&accordion.Progress("FIRST",2.4)==0&&accordion.Progress("SECOND",2.4)==0,"second tap collapses the detail completely");
+   accordion.Toggle("THIRD",3);accordion.Reset();
+   Expect(!accordion.Running&&accordion.Progress("THIRD",3.3)==0,"changing game, tabs or page clears transient dropdown state");
+
+   var old=Store.Json().Deserialize<Settings>("{}");
+   Expect(AchievementPinStore.Names(old,"42").Count==0,"old settings migrate with empty pins");
+   Expect(AchievementPinStore.Toggle(old,"42","FIRST")==AchievementPinResult.Added&&AchievementPinStore.Toggle(old,"42","SECOND")==AchievementPinResult.Added&&AchievementPinStore.Toggle(old,"42","THIRD")==AchievementPinResult.Added,"three goals can be pinned per game");
+   Expect(AchievementPinStore.Toggle(old,"42","FOURTH")==AchievementPinResult.Full&&AchievementPinStore.Names(old,"42").SequenceEqual(new[]{"FIRST","SECOND","THIRD"}),"fourth pin cannot replace existing user goals without consent");
+   Expect(AchievementPinStore.Toggle(old,"99","FOURTH")==AchievementPinResult.Added&&AchievementPinStore.Names(old,"99").Count==1,"another game has independent pin slots");
+   Expect(AchievementPinStore.Toggle(old,"42","second")==AchievementPinResult.Removed&&AchievementPinStore.Toggle(old,"42","FOURTH")==AchievementPinResult.Added,"pin toggle is case-insensitive and releases one slot");
+   var saved=Store.Json().Deserialize<Settings>(Store.Json().Serialize(old));
+   var pins=AchievementPinStore.Names(saved,"42");
+   Expect(pins.SequenceEqual(new[]{"FIRST","THIRD","FOURTH"})&&AchievementPinStore.Names(saved,"99").SequenceEqual(new[]{"FOURTH"}),"pin order and game scoping persist across restarts");
+   saved.AchievementPins["bad"]=new List<string>{null,"","A","a","B","C","D"};
+   Expect(AchievementPinStore.Names(saved,"bad").SequenceEqual(new[]{"A","B","C"}),"invalid duplicate and excessive persisted pins are safely bounded");
+   saved.AchievementPins["null"]=null;Expect(AchievementPinStore.Names(saved,"null").Count==0,"null pin lists are safe");
+   saved.AchievementPins=null;Expect(AchievementPinStore.Toggle(saved,"42","FIRST")==AchievementPinResult.Added,"null pin dictionary is restored on change");
+   var all=new List<Achievement>{
+    new Achievement(){ApiName="first",Name="First",Done=true,HiddenKnown=true},
+    new Achievement(){ApiName="FOURTH",Name="Fourth",HiddenKnown=true},
+    new Achievement(){ApiName="OTHER",Name="Other",HiddenKnown=true},
+    new Achievement(){ApiName="DONE",Name="Done",Done=true,HiddenKnown=true}};
+   var resolved=AchievementPinStore.Resolve(pins,all);
+   Expect(resolved.Count==3&&resolved[0].Done&&resolved[1].Unavailable&&resolved[2].ApiName=="FOURTH","pin resolution uses refreshed Steam records, preserves missing goals and order");
+   Expect(AchievementPinStore.Remaining(pins,all,"All").Select(a=>a.ApiName).SequenceEqual(new[]{"OTHER","DONE"})&&AchievementPinStore.Remaining(pins,all,"Locked").Single().ApiName=="OTHER"&&AchievementPinStore.Remaining(pins,all,"Unlocked").Single().ApiName=="DONE","pinned goals stay separate from all filtered browse pages without duplicates");
+   Expect(AchievementPinStore.PageCount(100,0)==1&&AchievementPinStore.PageCount(7,3)==3&&AchievementPinStore.PageCount(0,6)==1,"overview paging stays valid when all three positions are pinned");
+   var hidden=new Achievement(){ApiName="secret",Name="Secret title",Detail="Secret description",Hidden=true,HiddenKnown=true};
+   Expect(AchievementVisibility.Title(hidden,true)=="Hidden achievement"&&AchievementVisibility.Detail(hidden,true)=="Spoiler protected","expanding or pinning a hidden achievement never exposes the description");
+   hidden.Hidden=false;hidden.HiddenKnown=false;Expect(AchievementVisibility.Protected(hidden,true),"unknown hidden metadata is also protected");
+   hidden.Done=true;Expect(AchievementVisibility.Title(hidden,true)=="Secret title"&&AchievementVisibility.Detail(hidden,true)=="Secret description","pinned entry updates to reveal real text after Steam confirms unlock");
+
+   var regions=new[]{AchievementDropdownLayout.Overview,AchievementDropdownLayout.Pinned,AchievementDropdownLayout.Browse(0),AchievementDropdownLayout.Browse(1),AchievementDropdownLayout.Browse(2)};
+   RectangleF toast=AchievementCelebrationArt.Card(CompactPanelLayout.Frame(16,64,392,250),.35);
+   bool geometry=true,touch=true,successive=true;
+   for(int region=0;region<regions.Length;region++){
+    RectangleF bounds=regions[region];bool compact=region<2;int count=compact?3:2;
+    RectangleF footer=region==0?AchievementDropdownLayout.OverviewFooter:AchievementDropdownLayout.FullFooter;
+    geometry=geometry&&!bounds.IntersectsWith(footer)&&!bounds.IntersectsWith(toast);
+    for(int i=0;i<count;i++)for(int j=0;j<count;j++)for(int sample=0;sample<=20;sample++){
+     var progress=new float[count];progress[i]=MotionTiming.Smooth(sample/20.0);if(i!=j)progress[j]=1-progress[i];
+     var rows=AchievementDropdownLayout.Rows(bounds,progress,compact);
+     for(int k=0;k<count;k++){
+      var entry=rows[k];var pin=AchievementDropdownLayout.Pin(entry.Row);var toggle=AchievementDropdownLayout.Toggle(entry.Row);
+      geometry=geometry&&bounds.Contains(entry.Row)&&entry.Detail.Bottom<=bounds.Bottom+.001f&&entry.Detail.Top==entry.Row.Bottom&&!entry.Row.IntersectsWith(entry.Detail)&&!entry.Row.IntersectsWith(footer);
+      if(k+1<count)successive=successive&&entry.Detail.Bottom<=rows[k+1].Row.Top+.001f;
+      touch=touch&&entry.Row.Contains(pin)&&entry.Row.Contains(toggle)&&!pin.IntersectsWith(toggle)&&pin.Width*2>=44&&pin.Height*2>=44;
+      if(entry.Progress>=.9999f){
+       var prev=AchievementDropdownLayout.PreviousDetail(entry.Detail);var next=AchievementDropdownLayout.NextDetail(entry.Detail);
+       touch=touch&&entry.Detail.Contains(prev)&&entry.Detail.Contains(next)&&!prev.IntersectsWith(next)&&prev.Width*2>=44&&prev.Height*2>=44;
+      }
+     }
+    }
+   }
+   Expect(geometry&&successive,"native EDGE dropdown geometry fits at every animation sample, pushes following rows down and never covers footer or unlock toast");
+   Expect(touch,"row, pin and description paging targets stay distinct and meet 44-pixel native touch size");
+   string lengthy=String.Join(" ",Enumerable.Repeat("Explore every region and complete the challenge with your companions.",18));
+   var descriptions=AchievementDescriptionPages.Split(lengthy,210,27);
+   Expect(descriptions.Count>1&&descriptions.All(x=>x.Length>0)&&String.Concat(descriptions)==lengthy,"long actual Steam descriptions paginate without losing or replacing any text");
+   string unicode=String.Concat(Enumerable.Repeat("島🌴 Achievement ",80));
+   var texts=AchievementDescriptionPages.Split(unicode,210,27);
+   Expect(String.Concat(texts)==unicode&&texts.All(x=>!Char.IsHighSurrogate(x[x.Length-1])&&!Char.IsLowSurrogate(x[0])),"long localized descriptions retain complete Unicode characters");
+   Expect(AchievementDescriptionPages.Split("Short achievement.",210,27).Count==1,"short descriptions appear directly in a single dropdown");
+  }
   static void CheckAchievementCelebrations(){
    var tracker=new AchievementUnlockTracker();
    var old=Ach("ALREADY_EARNED",true);var locked=Ach("FIND_ISLAND",false);var unlocked=Ach("FIND_ISLAND",true);
@@ -780,24 +860,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.16/AeroGuide_v5.5.16_Windows_x64.msi";
-   Version current=new Version("5.5.15");
-   var release=ReleaseUpdater.Parse(Fixture("v5.5.16",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.5.16"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.5.15",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.17/AeroGuide_v5.5.17_Windows_x64.msi";
+   Version current=new Version("5.5.16");
+   var release=ReleaseUpdater.Parse(Fixture("v5.5.17",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.5.17"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.5.16",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.5.16",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.5.16",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.5.16","",url),"missing digest rejected");
-   Reject(Fixture("v5.5.16",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.5.16",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.5.16",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.5.16",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.5.16",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.5.16",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.5.16",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.5.17",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.5.17",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.5.17","",url),"missing digest rejected");
+   Reject(Fixture("v5.5.17",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.5.17",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.5.17",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.5.17",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.5.17",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.5.17",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.5.17",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.5.16",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.5.17",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");
@@ -816,6 +896,7 @@ namespace AeroGuide {
    CheckVividAndCelebration();
    CheckStartupLogo();
    CheckAchievementCelebrations();
+   CheckAchievementDropdowns();
    CheckLocalSteamAchievements();
    CheckController();
    CheckOwnedCatalog();

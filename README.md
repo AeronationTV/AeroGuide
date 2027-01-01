@@ -1,10 +1,14 @@
-# AeroGuide v5.5.15 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.5.16 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
 **[Download the latest Windows package](https://github.com/AeronationTV/AeroGuide/releases/latest)** · [View release history](https://github.com/AeronationTV/AeroGuide/releases)
 
 AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed for the 2560 × 720 EDGE display.
+
+## Achievement dropdowns and pinned goals (v5.5.16)
+
+Tap or click any achievement row to reveal its Steam description directly underneath it; tap again to collapse it. Retargeting the accordion crossfades the expansion height rather than opening pop-up Windows dialogs. Long descriptions have touch-friendly paging controls. Tap the pushpin beside a row to pin up to three goals per Steam App ID; tapping it again removes that goal. Pins are saved locally by Steam achievement API name and persist between sessions, filters and launches. The Overview panel prioritizes the pinned goals and uses any remaining slots for browsing; the full Achievements tab has a dedicated pinned column and browsable remaining goals. Locked/Unlocked filters affect the browsing list, not the pins. Pinning does not change Steam progress, and unlocked goals remain pinned until removed. Spoiler protection remains enforced in both title and dropdown, and the existing local Steam polling and achievement celebration remain unchanged. Native touch targets and controller focus follow moving rows using stable identities.
 
 ## Smooth motion (v5.5.15)
 
