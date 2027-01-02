@@ -40,9 +40,13 @@ foreach ($name in $managed) { $references += "/r:$(Join-Path $out $name)" }
 # Windows 10/11 inbox Global System Media Transport Controls (Spotify only).
 # The SDK metadata is a compile-time reference, not a redistributable DLL.
 $unionRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\UnionMetadata'
-$winmd = Get-ChildItem -LiteralPath $unionRoot -Filter Windows.winmd -Recurse -File |
-  Sort-Object FullName -Descending | Select-Object -First 1
-if (!$winmd) { throw 'Windows SDK union metadata not found' }
+# Ignore the obsolete unversioned Windows.winmd at the root.
+$sdkDir = Get-ChildItem -LiteralPath $unionRoot -Directory |
+  Where-Object { $_.Name -match '^10\.0\.\d+\.\d+$' -and [version]$_.Name -ge [version]'10.0.17763.0' -and (Test-Path (Join-Path $_.FullName 'Windows.winmd')) } |
+  Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+if (!$sdkDir) { throw 'Windows SDK 1809+ versioned union metadata not found' }
+$winmd = Get-Item (Join-Path $sdkDir.FullName 'Windows.winmd')
+Write-Host "Using Windows SDK metadata: $($winmd.FullName)" 
 $frameworkDir = Split-Path $csc -Parent
 $runtime = Join-Path $frameworkDir 'System.Runtime.WindowsRuntime.dll'
 if (!(Test-Path $runtime)) {
