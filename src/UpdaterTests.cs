@@ -12,7 +12,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.19"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.20"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -874,6 +874,57 @@ namespace AeroGuide {
    var large=Enumerable.Range(1,6000).Select(i=>new Game((100000+i).ToString(),"Game "+i.ToString("D4"),"",true));
    Expect(SteamLibraryCatalog.Build(installed,large,null,true,"").Count==6002,"large owned-game collection is not truncated");
   }
+  static void CheckNavigationDock(){
+   Settings legacy=Store.Json().Deserialize<Settings>("{}");
+   Expect(legacy.NavigationPosition==DashboardDock.Top&&!legacy.NavigationHidden,"existing settings migrate to the original visible top navigation");
+   legacy.NavigationPosition=DashboardDock.Left;legacy.NavigationHidden=true;
+   Settings saved=Store.Json().Deserialize<Settings>(Store.Json().Serialize(legacy));
+   Expect(saved.NavigationPosition==DashboardDock.Left&&saved.NavigationHidden&&DashboardDock.Normalize("invalid")==DashboardDock.Top,"left position and hidden state persist independently");
+   var classic=new DashboardDock(DashboardDock.Top,false);
+   RectangleF panel=CompactPanelLayout.Frame(16,64,1248,250);
+   Expect(classic.Map(panel)==panel&&classic.NativeBounds(new Size(2560,720),CompactPanelLayout.GuideBrowser(false))==CompactPanelLayout.GuideBrowserBounds(new Size(2560,720),false),"classic top layout preserves existing panel and WebView geometry");
+   foreach(string position in new[]{DashboardDock.Top,DashboardDock.Left})foreach(bool hidden in new[]{false,true}){
+    var dock=new DashboardDock(position,hidden);string label=position+" "+(hidden?"hidden":"visible");
+    RectangleF canvas=new RectangleF(0,0,1280,360),body=dock.Body,toggle=dock.Toggle;
+    Expect(canvas.Contains(body)&&canvas.Contains(toggle)&&dock.ChromeArea.Contains(toggle)&&!body.IntersectsWith(toggle),"restore/collapse arrow remains reachable without covering content: "+label);
+    if(!hidden){
+     bool fits=true;var tabs=DashboardDock.Tabs.Select(t=>dock.Button(t)).ToArray();
+     for(int i=0;i<tabs.Length;i++){fits= fits&&dock.ChromeArea.Contains(tabs[i])&&!tabs[i].IntersectsWith(toggle)&&!tabs[i].IntersectsWith(body);for(int j=i+1;j<tabs.Length;j++)fits=fits&&!tabs[i].IntersectsWith(tabs[j]);}
+     Expect(fits,"six navigation targets remain distinct from one another and content: "+label);
+    }else Expect(dock.NavigationArea.IsEmpty&&DashboardDock.Tabs.All(t=>dock.Button(t).IsEmpty),"hidden navigation leaves only the usable reveal arrow: "+label);
+    var native= new Size(2560,720);
+    foreach(bool expanded in new[]{false,true}){
+     Rectangle browser=dock.NativeBounds(native,CompactPanelLayout.GuideBrowser(expanded));
+     bool separated=new Rectangle(Point.Empty,native).Contains(browser)&&CompactPanelLayout.GuideButtons(expanded).All(button=>dock.NativeBounds(native,button).Bottom<=browser.Top);
+     Expect(separated,"native browser and all seven touch controls follow exactly the same remapped viewport: "+label);
+     if(!dock.Classic){Rectangle old=classic.NativeBounds(native,CompactPanelLayout.GuideBrowser(expanded));Expect(browser.Width*browser.Height>old.Width*old.Height,"compact navigation increases usable YouTube browser area: "+label);}
+    }
+    RectangleF row=new RectangleF(30,174,360,29);PointF center=new PointF(row.X+row.Width/2,row.Y+row.Height/2),mapped=dock.Map(center),back=dock.Unmap(mapped);
+    Expect(dock.Map(row).Contains(mapped)&&Math.Abs(back.X-center.X)<.001&&Math.Abs(back.Y-center.Y)<.001,"mapped achievement and case hit coordinates round-trip: "+label);
+    using(var matrix=new System.Drawing.Drawing2D.Matrix()){
+     matrix.Translate(body.X,body.Y);matrix.Scale(dock.ScaleX,dock.ScaleY);matrix.Translate(0,-DashboardDock.ContentTop);
+     var points=new[]{center};matrix.TransformPoints(points);
+     Expect(Math.Abs(points[0].X-mapped.X)<.001&&Math.Abs(points[0].Y-mapped.Y)<.001,"native paint transform matches touch/controller mapping: "+label);
+    }
+    RectangleF art=dock.Map(dock.UniformSlot(OverviewCaseShelf.Stage));
+    Expect(Math.Abs(art.Width/art.Height-OverviewCaseShelf.Stage.Width/OverviewCaseShelf.Stage.Height)<.001,"3D case artwork keeps its original aspect ratio: "+label);
+    if(!dock.Classic)Expect(body.Bottom<=DashboardDock.CompactFooterTop&&body.Width*body.Height>classic.Body.Width*classic.Body.Height,"compact layout reclaims display area without covering the active-game footer: "+label);
+   }
+   var railDock=new DashboardDock(DashboardDock.Left,false);
+   var rail=new NavigationRail();rail.Select(railDock.Rail("Overview"),0);rail.Select(railDock.Rail("Settings"),1);RectangleF moving=rail.Position(1.105);
+   Expect(moving.Y>railDock.Rail("Overview").Y&&moving.Y<railDock.Rail("Settings").Y,"existing smooth animated selection rail also runs vertically");
+   using(Bitmap icons=new Bitmap(42,318)){
+    using(Graphics g=Graphics.FromImage(icons)){g.Clear(Color.Black);g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;foreach(string t in DashboardDock.Tabs)DockGlyph.Draw(g,t,railDock.Button(t),Color.White);}
+    bool bounds=true,visible=true;
+    foreach(string t in DashboardDock.Tabs){
+     RectangleF button=railDock.Button(t);int count=0;
+     for(int y=(int)button.Top;y<button.Bottom;y++)for(int x=(int)button.Left;x<button.Right;x++)if(icons.GetPixel(x,y).ToArgb()!=Color.Black.ToArgb())count++;
+     if(count<20)visible=false;
+    }
+    for(int y=0;y<icons.Height;y++)for(int x=0;x<icons.Width;x++)if(icons.GetPixel(x,y).ToArgb()!=Color.Black.ToArgb()&&!DashboardDock.Tabs.Any(t=>railDock.Button(t).Contains(x,y)))bounds=false;
+    Expect(visible&&bounds,"six native pictograms are distinct, visible and confined to their icon-only touch targets");
+   }
+  }
   static void CheckCompactPanels(){
    RectangleF left=CompactPanelLayout.Frame(16,64,392,250),middle=CompactPanelLayout.Frame(420,64,436,250),right=CompactPanelLayout.Frame(868,64,396,250),all=CompactPanelLayout.Frame(16,64,1248,250);
    Expect(left.Left==4&&right.Right==1276&&left.Top==57&&right.Bottom==323&&middle.Left-left.Right==4&&right.Left-middle.Right==4,"compact panels use 4-unit horizontal gutters, 4-unit edge margins and taller frames");
@@ -1003,24 +1054,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.20/AeroGuide_v5.5.20_Windows_x64.msi";
-   Version current=new Version("5.5.19");
-   var release=ReleaseUpdater.Parse(Fixture("v5.5.20",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.5.20"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.5.19",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.21/AeroGuide_v5.5.21_Windows_x64.msi";
+   Version current=new Version("5.5.20");
+   var release=ReleaseUpdater.Parse(Fixture("v5.5.21",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.5.21"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.5.20",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.5.20",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.5.20",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.5.20","",url),"missing digest rejected");
-   Reject(Fixture("v5.5.20",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.5.20",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.5.20",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.5.20",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.5.20",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.5.20",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.5.20",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.5.21",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.5.21",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.5.21","",url),"missing digest rejected");
+   Reject(Fixture("v5.5.21",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.5.21",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.5.21",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.5.21",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.5.21",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.5.21",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.5.21",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.5.20",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.5.21",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");
@@ -1046,6 +1097,7 @@ namespace AeroGuide {
    CheckController();
    CheckOwnedCatalog();
    CheckCompactPanels();
+   CheckNavigationDock();
    CheckStoreViewport();
    CheckWidgetsShortcut();
    return 0;

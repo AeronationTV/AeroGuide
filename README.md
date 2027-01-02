@@ -1,10 +1,14 @@
-# AeroGuide v5.5.19 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.5.20 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
 **[Download the latest Windows package](https://github.com/AeronationTV/AeroGuide/releases/latest)** · [View release history](https://github.com/AeronationTV/AeroGuide/releases)
 
 AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed for the 2560 × 720 EDGE display.
+
+## Dockable and collapsible navigation (v5.5.20)
+
+In Themes > Navigation, choose Top (classic labeled header) or Left (slim icon-only rail with the AeroGuide logo). Tap the arrow in the navigation edge to hide it, or the small reveal arrow to bring it back; F10 is a keyboard alternative in the dashboard. Orientation and visibility persist independently after restart. In compact layouts, the actual running game's artwork, title and running status remain at the bottom left even when navigation is hidden; if no game is running the selected game is displayed. The footer keeps follow, iCUE, update, time, fullscreen and close controls available. The content and the native YouTube browser reflow together, keeping touch, controller, achievement scrolling and case interactions aligned. Existing vertical/horizontal selection animations and the immersive Steam Store Return to Library control remain intact.
 
 ## Smoother tab motion and EDGE fullscreen protection (v5.5.19)
 
