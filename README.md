@@ -1,10 +1,14 @@
-# AeroGuide v5.5.20 — Steam companion for CORSAIR XENEON EDGE
+# AeroGuide v5.5.21 — Steam companion for CORSAIR XENEON EDGE
 
 <img src="assets/AeroGuide_Logo.png" alt="AeroGuide compass logo" width="96" />
 
 **[Download the latest Windows package](https://github.com/AeronationTV/AeroGuide/releases/latest)** · [View release history](https://github.com/AeronationTV/AeroGuide/releases)
 
 AeroGuide is a standalone fullscreen Windows 11 x64 gaming companion designed for the 2560 × 720 EDGE display.
+
+## Spotify playback widget (v5.5.21)
+
+The compact Spotify widget sits immediately to the left of the clock in both top and left navigation layouts, including collapsed navigation. It displays the current track and artist and offers Previous, Play/Pause and Next controls. Open the Windows Spotify desktop or Microsoft Store app and start playback to expose its media session. Controls reflect Spotify's reported capabilities; tapping the inactive widget opens Spotify if installed. AeroGuide uses Windows' built-in per-app media transport controls, not global media keys or Spotify API credentials, so it does not send playback commands to YouTube or other apps. Spotify's browser player is not connected.
 
 ## Dockable and collapsible navigation (v5.5.20)
 

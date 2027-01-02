@@ -42,7 +42,7 @@ namespace AeroGuide {
  }
  // Trusted update channel: no API key, cookies, arbitrary mirrors or user-supplied URLs.
  static class ReleaseUpdater {
-  public const string Current="5.5.20";
+  public const string Current="5.5.21";
   public const string Repository="AeronationTV/AeroGuide";
   public const string ReleasesPage="https://github.com/"+Repository+"/releases";
   const string Api="https://api.github.com/repos/"+Repository+"/releases/latest";
@@ -4105,7 +4105,7 @@ namespace AeroGuide {
     if(NavDock.IsLeft&&!NavDock.Hidden&&!StoreActive){
      Hit hover=hits.LastOrDefault(h=>h.Key!=null&&h.Key.StartsWith("nav:",StringComparison.Ordinal)&&h.Rect.Contains(p));
      string next=hover==null?"":hover.Key.Substring(4);
-     if(next!=hoveredNavigation){hoveredNavigation=next;Invalidate(new Rectangle((int)(ox+455*scale),(int)(oy+DashboardDock.CompactFooterTop*scale),Math.Max(1,(int)(215*scale)),Math.Max(1,(int)(42*scale))));}
+     if(next!=hoveredNavigation){hoveredNavigation=next;Invalidate(new Rectangle((int)(ox+405*scale),(int)(oy+DashboardDock.CompactFooterTop*scale),Math.Max(1,(int)(119*scale)),Math.Max(1,(int)(42*scale))));}
     }
    }};
    MouseUp+=(s,e)=>{if(achievementListGesture.Active)EndAchievementList(NavDock.Unmap(DesignPoint(e.Location)));else if(wheelDragging)WheelEnd(NavDock.Unmap(DesignPoint(e.Location)));};
@@ -4113,7 +4113,7 @@ namespace AeroGuide {
    MouseWheel+=(s,e)=>{PointF p=DesignPoint(e.Location);if(AchievementListActive&&NavDock.Map(AchievementListViewport).Contains(p)&&e.Delta!=0){if(padVisible||padBrowser)PadReset(true);ScrollAchievementList(-e.Delta/120.0*(tab=="Overview"?84:108));}else if(WheelShown&&NavDock.Map(WheelRepaintArea).Contains(p)&&e.Delta!=0)MoveWheel(e.Delta>0?-1:1);};
    animationTimer.Interval=MotionTiming.FastFrame;animationTimer.Tick+=AnimationFrame;animationTimer.Start();
    KeyDown+=(s,e)=>{if(StartupOverlay){AdvanceStartup();e.Handled=true;return;}if(e.KeyCode==Keys.F10&&!StoreActive){ToggleNavigation();e.Handled=true;return;}if(guideView!=null&&guideView.ContainsFocus||storeView!=null&&storeView.ContainsFocus)return;if(e.KeyCode==Keys.F11){ToggleFull();e.Handled=true;}if(e.KeyCode==Keys.Escape){if(StoreActive)ToggleLibraryStore();else if(!storeFadeTimer.Enabled){if(full)ToggleFull();else Close();}e.Handled=true;}};
-   launchTimer.Interval=250;launchTimer.Tick+=(s,e)=>ObserveLaunch(true);tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{InitEdgeTray();StartFullscreenGuard();RefreshFullscreen();BeginStartup();ConfigureThemeAnimation();ObserveLaunch(false);StartScan();launchTimer.Start();localAchievementTimer.Start();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>{GuideLayout();StoreLayout();};FormClosing+=(s,e)=>{if(installingUpdate){if(updateCancel!=null)updateCancel.Cancel();e.Cancel=true;updateMessage="Canceling update…";Invalidate();return;}closing=true;StopFullscreenGuard();ClearFullscreenMark();themeTimer.Stop();themeClock.Stop();launchTimer.Stop();launchTimer.Dispose();localAchievementTimer.Stop();localAchievementTimer.Dispose();achievementTimer.Stop();celebrationTimer.Stop();padTimer.Stop();padTimer.Dispose();ExitPadBrowser();tick.Stop();animationTimer.Stop();animationTimer.Dispose();StopStoreFade();Save();wheelFrame.Dispose();wheelCovers.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(storeView!=null){try{storeView.Dispose();}catch{}storeView=null;}storeCore=null;if(panorama!=null){panorama.Dispose();panorama=null;}if(ambientRaster!=null){ambientRaster.Dispose();ambientRaster=null;}ClearPocketRasters();ClearLibraryTiles();foreach(Artwork a in artCache.Values)a.Dispose();};
+   launchTimer.Interval=250;launchTimer.Tick+=(s,e)=>ObserveLaunch(true);tick.Interval=1000;tick.Tick+=OnTick;tick.Start();Shown+=(s,e)=>{InitEdgeTray();RefreshSpotify();StartFullscreenGuard();RefreshFullscreen();BeginStartup();ConfigureThemeAnimation();ObserveLaunch(false);StartScan();launchTimer.Start();localAchievementTimer.Start();MaybeSync(false);if(GuideSdk.Ready())EnableGuide(false);};Resize+=(s,e)=>{GuideLayout();StoreLayout();};FormClosing+=(s,e)=>{if(installingUpdate){if(updateCancel!=null)updateCancel.Cancel();e.Cancel=true;updateMessage="Canceling update…";Invalidate();return;}closing=true;StopSpotify();StopFullscreenGuard();ClearFullscreenMark();themeTimer.Stop();themeClock.Stop();launchTimer.Stop();launchTimer.Dispose();localAchievementTimer.Stop();localAchievementTimer.Dispose();achievementTimer.Stop();celebrationTimer.Stop();padTimer.Stop();padTimer.Dispose();ExitPadBrowser();tick.Stop();animationTimer.Stop();animationTimer.Dispose();StopStoreFade();Save();wheelFrame.Dispose();wheelCovers.Dispose();foreach(Bitmap b in achievementIcons.Values)if(b!=null)b.Dispose();if(guideView!=null){try{guideView.Dispose();}catch{}guideView=null;}if(storeView!=null){try{storeView.Dispose();}catch{}storeView=null;}storeCore=null;if(panorama!=null){panorama.Dispose();panorama=null;}if(ambientRaster!=null){ambientRaster.Dispose();ambientRaster=null;}ClearPocketRasters();ClearLibraryTiles();foreach(Artwork a in artCache.Values)a.Dispose();};
   }
   void SelectDisplay(){
    Screen[] screens=Screen.AllScreens;Screen screen=screens.FirstOrDefault(s=>s.DeviceName==settings.Display);
@@ -4197,7 +4197,7 @@ namespace AeroGuide {
    });
   }
   void OnTick(object sender,EventArgs e){
-   MonitorEdgeHandoff();
+   MonitorEdgeHandoff();RefreshSpotify();
    if(tab=="Library"&&!storeMode&&settings.LibraryAllGames)RefreshOwnedLibrary(false);
    if(settings.AutoUpdate&&DateTime.UtcNow>=nextUpdateCheck)CheckForUpdate(false);
    DateTime now=DateTime.Now;int secs=(int)Math.Max(0,Math.Min(5,(now-lastTick).TotalSeconds));lastTick=now;
@@ -4458,6 +4458,60 @@ namespace AeroGuide {
    }else ArtworkScene.Chrome(g,dock.ChromeArea,bg,false);
    PaintNavigationToggle(g);
   }
+  readonly SpotifyMediaService spotifyService=new SpotifyMediaService(new WindowsSpotifyProvider());
+  readonly CancellationTokenSource spotifyLifetime=new CancellationTokenSource();
+  readonly Queue<SpotifyCommand> spotifyCommands=new Queue<SpotifyCommand>();
+  SpotifySnapshot spotify=SpotifySnapshot.Offline();
+  bool spotifyWorking=false;
+  static readonly Color SpotifyAccent=Color.FromArgb(89,224,140);
+  void StopSpotify(){spotifyCommands.Clear();spotifyLifetime.Cancel();}
+  void QueueSpotify(SpotifyCommand command){
+   if(closing||!spotify.Can(command)||spotifyCommands.Count>=4)return;
+   spotifyCommands.Enqueue(command);RefreshSpotify();
+  }
+  async void RefreshSpotify(){
+   if(closing||spotifyWorking||(!Visible||widgetHandoff||WindowState==FormWindowState.Minimized||StoreActive)&&spotifyCommands.Count==0)return;
+   spotifyWorking=true;
+   try{
+    do{
+     SpotifyCommand? command=spotifyCommands.Count>0?(SpotifyCommand?)spotifyCommands.Dequeue():null;
+     SpotifySnapshot result;
+     // No media RPC runs on the paint/input thread. Bound a stalled
+     // service and serialize commands in the order they were tapped.
+     using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(spotifyLifetime.Token)){
+      timeout.CancelAfter(3000);
+      result=await Task.Run(()=>spotifyService.Refresh(command,timeout.Token));
+     }
+     if(closing)return;
+     if(!spotify.Same(result)){spotify=result;InvalidateSpotifyWidget();}
+    }while(spotifyCommands.Count>0&&!closing);
+   }catch{if(!closing){spotify=SpotifySnapshot.Offline("Session unavailable");InvalidateSpotifyWidget();}}
+   finally{spotifyWorking=false;}
+  }
+  void InvalidateSpotifyWidget(){
+   if(StoreActive||closing||scale<=0)return;
+   RectangleF r=SpotifyFooterLayout.Frame(NavDock.Classic);r.Inflate(2,1);
+   Invalidate(Rectangle.FromLTRB((int)Math.Floor(ox+r.Left*scale),(int)Math.Floor(oy+r.Top*scale),(int)Math.Ceiling(ox+r.Right*scale),(int)Math.Ceiling(oy+r.Bottom*scale)));
+  }
+  void PaintSpotifyWidget(Graphics g,bool classic){
+   RectangleF frame=SpotifyFooterLayout.Frame(classic),info=SpotifyFooterLayout.Info(classic);
+   Rect(g,Mix(panel,bg,.28f),frame.X,frame.Y,frame.Width,frame.Height,5);
+   Rect(g,spotify.Available?SpotifyAccent:muted,info.X+1,info.Y+5,5,5,2);
+   string headline=spotify.Available&&!String.IsNullOrWhiteSpace(spotify.Title)?spotify.Title:"Spotify";
+   string subline=spotify.Available?(!String.IsNullOrWhiteSpace(spotify.Notice)?spotify.Notice:(String.IsNullOrWhiteSpace(spotify.Artist)?"Spotify":"Spotify · "+spotify.Artist)):spotify.Notice;
+   TextAt(g,headline,info.X+9,info.Y,info.Width-10,info.Height*.56f,11,spotify.Available?white:muted,true);
+   TextAt(g,subline,info.X+9,info.Y+info.Height*.53f,info.Width-10,info.Height*.45f,9,spotify.Available?SpotifyAccent:muted);
+   if(!spotify.Available)HitBox(info,()=>Open("spotify:"),"spotify:open");
+   foreach(SpotifyCommand command in new[]{SpotifyCommand.Previous,SpotifyCommand.PlayPause,SpotifyCommand.Next}){
+    SpotifyCommand c=command;RectangleF r=SpotifyFooterLayout.Control(classic,c);
+    bool enabled=spotify.Can(c);string key="spotify:"+c;
+    float progress=enabled?buttonFeedback.Progress(key,ButtonNow):1;
+    Color accent=enabled?SpotifyAccent:Mix(border,muted,.12f);
+    ButtonArt.Paint(g,r,ButtonSurface,border,accent,enabled&&c==SpotifyCommand.PlayPause,progress);
+    SpotifyGlyph.Draw(g,ButtonArt.Pose(r,progress),c,spotify.Playback.Playing,enabled?(c==SpotifyCommand.PlayPause?SpotifyAccent:white):Mix(border,muted,.45f));
+    if(enabled)HitBox(r,()=>{PulseButton(key,r);QueueSpotify(c);},key);
+   }
+  }
   void PaintCompactFooter(Graphics g){
    float top=DashboardDock.CompactFooterTop;
    ArtworkScene.Chrome(g,new RectangleF(0,top,1280,360-top),bg,true);PaintThemeDivider(g,top);
@@ -4467,28 +4521,32 @@ namespace AeroGuide {
    if(image!=null)PaintArt(g,image,6,321,34,36,true);
    else if(brandLogo!=null)PaintArt(g,brandLogo,7,322,32,34,false);
    Rect(g,active?green:gold,47,327,7,7,3);
-   TextAt(g,NameFor(id),60,321,280,21,14,white,true);
+   TextAt(g,NameFor(id),60,321,240,21,14,white,true);
    string detail=active?(settings.Selected!=running?"RUNNING · Viewing "+NameFor(settings.Selected):"GAME RUNNING"):"NO GAME RUNNING";
-   TextAt(g,detail,47,342,292,15,10,active?green:muted,true);
-   if(!String.IsNullOrEmpty(id))HitBox(new RectangleF(4,320,336,38),()=>{if(settings.Selected!=id)Choose(id,false);SetTab("Overview");},"footer:game");
-   DrawButton(g,settings.AutoFollow?"Follow: ON":"Follow: OFF",343,325,108,29,ToggleAutoFollow,settings.AutoFollow,"footer:follow");
+   TextAt(g,detail,47,342,253,15,10,active?green:muted,true);
+   if(!String.IsNullOrEmpty(id))HitBox(new RectangleF(4,320,296,38),()=>{if(settings.Selected!=id)Choose(id,false);SetTab("Overview");},"footer:game");
+   DrawButton(g,settings.AutoFollow?"Follow: ON":"Follow: OFF",305,325,97,29,ToggleAutoFollow,settings.AutoFollow,"footer:follow");
    string note=padVisible?(padBrowser?"Y · App controls":"LB/RB · Tabs  ·  A · Select"):status;
    if(padVisible&&!String.IsNullOrEmpty(padFocusKey)&&padFocusKey.StartsWith("nav:",StringComparison.Ordinal))note=padFocusKey.Substring(4);
-   TextAt(g,!String.IsNullOrEmpty(hoveredNavigation)?hoveredNavigation:tab,458,321,202,18,12,cyan,true);
-   TextAt(g,note,458,339,207,17,10,muted);
-   DrawButton(g,"iCUE Widgets",670,325,136,29,()=>SendEdgeMode(false),true);
-   if(pendingUpdate!=null)DrawButton(g,installingUpdate?"Cancel update":"Update "+pendingUpdate.Tag,812,325,150,29,UpdateButton,true);
-   TextAt(g,DateTime.Now.ToString("h:mm tt"),967,325,111,29,13,white,true,true);
-   DrawButton(g,full?"Window":"Fullscreen",1084,325,116,29,ToggleFull,false,"footer:window");
-   DrawButton(g,"×",1206,325,64,29,CloseFromHeader,false,"footer:close");
+   TextAt(g,!String.IsNullOrEmpty(hoveredNavigation)?hoveredNavigation:tab,408,321,114,18,12,cyan,true);
+   TextAt(g,note,408,339,114,17,10,muted);
+   DrawButton(g,"iCUE Widgets",528,325,119,29,()=>SendEdgeMode(false),true);
+   if(pendingUpdate!=null)DrawButton(g,installingUpdate?"Cancel update":"Update "+pendingUpdate.Tag,652,325,120,29,UpdateButton,true);
+   DrawButton(g,full?"Window":"Fullscreen",777,325,87,29,ToggleFull,false,"footer:window");
+   DrawButton(g,"×",869,325,44,29,CloseFromHeader,false,"footer:close");
+   PaintSpotifyWidget(g,false);
+   RectangleF clock=SpotifyFooterLayout.Clock(false);
+   TextAt(g,DateTime.Now.ToString("h:mm tt"),clock.X,clock.Y,clock.Width,clock.Height,13,white,true,true);
   }
   void PaintClassicFooter(Graphics g){
    ArtworkScene.Chrome(g,new RectangleF(0,326,1280,34),bg,true);PaintThemeDivider(g,326);
-   TextAt(g,padVisible?(padBrowser?"CONTROLLER · D-pad/stick browse  ·  A select  ·  LT/RT scroll  ·  X back  ·  B exit browser":"CONTROLLER · D-pad/stick move  ·  A select  ·  B back  ·  LB/RB tabs  ·  LT/RT cases"):status,18,332,620,23,11,padVisible?white:muted);
-   TextAt(g,padVisible&&ActivePadBrowser()!=null?(padBrowser?"Y  App controls":"Y  Browser mode"):"F11  Fullscreen",638,332,134,23,11,muted,false,true);
-   DrawButton(g,"iCUE Widgets",779,329,186,27,()=>SendEdgeMode(false),true);
-   if(pendingUpdate!=null)DrawButton(g,installingUpdate?"Cancel update":"Update "+pendingUpdate.Tag,974,329,166,27,UpdateButton,true);
-   TextAt(g,DateTime.Now.ToString("h:mm tt"),1145,330,117,26,15,white,true,true);
+   TextAt(g,padVisible?(padBrowser?"CONTROLLER · D-pad/stick browse  ·  A select  ·  LT/RT scroll  ·  X back  ·  B exit browser":"CONTROLLER · D-pad/stick move  ·  A select  ·  B back  ·  LB/RB tabs  ·  LT/RT cases"):status,18,332,496,23,11,padVisible?white:muted);
+   TextAt(g,padVisible&&ActivePadBrowser()!=null?(padBrowser?"Y  App controls":"Y  Browser mode"):"F11  Fullscreen",519,332,115,23,11,muted,false,true);
+   DrawButton(g,"iCUE Widgets",638,329,141,27,()=>SendEdgeMode(false),true);
+   if(pendingUpdate!=null)DrawButton(g,installingUpdate?"Cancel update":"Update "+pendingUpdate.Tag,784,329,130,27,UpdateButton,true);
+   PaintSpotifyWidget(g,true);
+   RectangleF clock=SpotifyFooterLayout.Clock(true);
+   TextAt(g,DateTime.Now.ToString("h:mm tt"),clock.X,clock.Y,clock.Width,clock.Height,15,white,true,true);
   }
   bool DamageInside(Rectangle clip,RectangleF area,int margin=0){
    return clip.Left>=Math.Floor(ox+area.Left*scale)-margin&&clip.Right<=Math.Ceiling(ox+area.Right*scale)+margin&&clip.Top>=Math.Floor(oy+area.Top*scale)-margin&&clip.Bottom<=Math.Ceiling(oy+area.Bottom*scale)+margin;

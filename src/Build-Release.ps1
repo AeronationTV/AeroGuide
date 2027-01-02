@@ -37,20 +37,38 @@ $notices = Get-ChildItem -LiteralPath $sdk -File | Where-Object { $_.Name -match
 foreach ($notice in $notices) { Copy-Item $notice.FullName (Join-Path $out ("WebView2-" + $notice.Name)) -Force }
 $references = @('/r:System.dll','/r:System.Core.dll','/r:System.Windows.Forms.dll','/r:System.Drawing.dll','/r:System.Web.Extensions.dll','/r:System.Security.dll')
 foreach ($name in $managed) { $references += "/r:$(Join-Path $out $name)" }
+# Windows 10/11 inbox Global System Media Transport Controls (Spotify only).
+# The SDK metadata is a compile-time reference, not a redistributable DLL.
+$unionRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\UnionMetadata'
+$winmd = Get-ChildItem -LiteralPath $unionRoot -Filter Windows.winmd -Recurse -File |
+  Sort-Object FullName -Descending | Select-Object -First 1
+if (!$winmd) { throw 'Windows SDK union metadata not found' }
+$frameworkDir = Split-Path $csc -Parent
+$runtime = Join-Path $frameworkDir 'System.Runtime.WindowsRuntime.dll'
+if (!(Test-Path $runtime)) {
+  $runtime = (Get-ChildItem -Path (Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\System.Runtime.WindowsRuntime') -Filter System.Runtime.WindowsRuntime.dll -Recurse -File | Select-Object -First 1).FullName
+}
+if (!$runtime -or !(Test-Path $runtime)) { throw 'Windows Runtime projection reference not found' }
+$references += "/r:$($winmd.FullName)", "/r:$runtime"
+$facades = Join-Path $frameworkDir 'Facades'
+if (Test-Path $facades) {
+  foreach ($facade in (Get-ChildItem -LiteralPath $facades -Filter '*.dll' -File)) { $references += "/r:$($facade.FullName)" }
+}
+$spotifyMedia = Join-Path $root 'src\SpotifyMedia.cs'
 $core = Join-Path $root 'src\AeroGuide.cs'
 $localStats = Join-Path $root 'src\SteamLocalAchievements.cs'
 $info = Join-Path $root 'src\AssemblyInfo.cs'
 $icon = Join-Path $root 'assets\AeroGuide.ico'
 $manifest = Join-Path $root 'src\AeroGuide.manifest'
 $exe = Join-Path $out 'AeroGuide.exe'
-& $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 @references "/win32icon:$icon" "/win32manifest:$manifest" "/out:$exe" $core $localStats $info
+& $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 @references "/win32icon:$icon" "/win32manifest:$manifest" "/out:$exe" $core $localStats $spotifyMedia $info
 if ($LASTEXITCODE -ne 0) { throw 'AeroGuide compilation failed' }
 # Ensure the result is actually a managed executable, not an embedded-source launcher.
 $identity = [Reflection.AssemblyName]::GetAssemblyName($exe)
 if ($identity.Name -ne 'AeroGuide' -or $identity.Version.ToString() -ne "$version.0") { throw 'Invalid compiled application identity' }
 $testExe = Join-Path $out 'UpdaterTests.exe'
 $tests = Join-Path $root 'src\UpdaterTests.cs'
-& $csc /nologo /target:exe /platform:x64 /codepage:65001 /main:AeroGuide.UpdaterTests @references "/out:$testExe" $core $localStats $tests
+& $csc /nologo /target:exe /platform:x64 /codepage:65001 /main:AeroGuide.UpdaterTests @references "/out:$testExe" $core $localStats $spotifyMedia $tests
 if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed' }
 & $testExe
 if ($LASTEXITCODE -ne 0) { throw 'Update metadata tests failed' }

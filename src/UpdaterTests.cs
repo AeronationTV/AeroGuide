@@ -4,6 +4,8 @@ using System.Linq;
 using System.Drawing;
 using System.Security.Cryptography;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 namespace AeroGuide {
  static class UpdaterTests {
   static void Expect(bool b,string label){if(!b)throw new Exception("FAIL: "+label);Console.WriteLine("PASS: "+label);}
@@ -12,7 +14,7 @@ namespace AeroGuide {
    var assets=new List<object>{asset};if(duplicate)assets.Add(asset);
    return Store.Json().Serialize(new Dictionary<string,object>{{"tag_name",tag},{"draft",draft},{"prerelease",prerelease},{"assets",assets}});
   }
-  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.20"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
+  static void Reject(string json,string label){try{ReleaseUpdater.Parse(json,new Version("5.5.21"));}catch(InvalidDataException){Expect(true,label);return;}throw new Exception("Unexpected acceptance: "+label);}
   static double Channel(int c){double s=c/255.0;return s<=0.04045?s/12.92:Math.Pow((s+0.055)/1.055,2.4);}
   static double Luminance(Color c){return 0.2126*Channel(c.R)+0.7152*Channel(c.G)+0.0722*Channel(c.B);}
   static double Contrast(Color a,Color b){double x=Luminance(a),y=Luminance(b);return (Math.Max(x,y)+0.05)/(Math.Min(x,y)+0.05);}
@@ -874,6 +876,61 @@ namespace AeroGuide {
    var large=Enumerable.Range(1,6000).Select(i=>new Game((100000+i).ToString(),"Game "+i.ToString("D4"),"",true));
    Expect(SteamLibraryCatalog.Build(installed,large,null,true,"").Count==6002,"large owned-game collection is not truncated");
   }
+  sealed class FakeSpotifySession:ISpotifyMediaSession {
+   public string Source{get;set;}
+   public SpotifyPlayback State;
+   public int Reads;
+   public List<SpotifyAction> Commands=new List<SpotifyAction>();
+   public SpotifyPlayback ReadPlayback(){Reads++;return State;}
+   public Task<SpotifyTrack> ReadTrack(CancellationToken token){return Task.FromResult(new SpotifyTrack("Test track","Test artist"));}
+   public Task<bool> Send(SpotifyAction action,CancellationToken token){
+    Commands.Add(action);
+    bool playing=action==SpotifyAction.Play||(action==SpotifyAction.Toggle?!State.Playing:action!=SpotifyAction.Pause&&State.Playing);
+    State=new SpotifyPlayback(playing,State.Previous,State.Toggle,State.Play,State.Pause,State.Next);
+    return Task.FromResult(true);
+   }
+  }
+  sealed class FakeSpotifyProvider:ISpotifyMediaProvider {
+   public IList<ISpotifyMediaSession> Items=new List<ISpotifyMediaSession>();
+   public Task<IList<ISpotifyMediaSession>> Sessions(CancellationToken token){token.ThrowIfCancellationRequested();return Task.FromResult(Items);}
+   public void Reset(){}
+  }
+  static void CheckSpotifyWidget(){
+   Expect(SpotifyIdentity.Matches("Spotify.exe")&&SpotifyIdentity.Matches("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!SpotifyMusic")&&SpotifyIdentity.Matches(@"C:\Users\Demo\AppData\Roaming\Spotify\Spotify.exe"),"Spotify desktop and Store session identities recognized");
+   Expect(!SpotifyIdentity.Matches("chrome.exe")&&!SpotifyIdentity.Matches("msedge.exe")&&!SpotifyIdentity.Matches("SpotifyClone.exe")&&!SpotifyIdentity.Matches("SpotifyAB.SpotifyMusic_fake!SpotifyMusic"),"Spotify widget excludes browsers and unrelated applications");
+   var provider=new FakeSpotifyProvider();
+   var service=new SpotifyMediaService(provider);
+   var browser=new FakeSpotifySession{Source="chrome.exe",State=new SpotifyPlayback(true,true,true,true,true,true)};
+   var desktop=new FakeSpotifySession{Source="Spotify.exe",State=new SpotifyPlayback(false,true,false,true,true,false)};
+   var store=new FakeSpotifySession{Source="SpotifyAB.SpotifyMusic_zpdnekdrzrea0!SpotifyMusic",State=new SpotifyPlayback(true,true,true,true,true,true)};
+   provider.Items.Add(browser);provider.Items.Add(desktop);provider.Items.Add(store);
+   var snapshot=service.Refresh(null,CancellationToken.None).GetAwaiter().GetResult();
+   Expect(snapshot.Available&&snapshot.Title=="Test track"&&snapshot.Artist=="Test artist"&&snapshot.Playback.Playing,"Spotify widget reads now-playing metadata and state from the playing Spotify session");
+   foreach(var command in new[]{SpotifyCommand.Previous,SpotifyCommand.Next,SpotifyCommand.PlayPause})snapshot=service.Refresh(command,CancellationToken.None).GetAwaiter().GetResult();
+   Expect(store.Commands.SequenceEqual(new[]{SpotifyAction.Previous,SpotifyAction.Next,SpotifyAction.Toggle})&&desktop.Commands.Count==0&&browser.Commands.Count==0&&browser.Reads==0&&!snapshot.Playback.Playing,"Spotify transport buttons exclusively address Spotify, including YouTube playing in a browser");
+   provider.Items.Remove(store);
+   snapshot=service.Refresh(SpotifyCommand.PlayPause,CancellationToken.None).GetAwaiter().GetResult();
+   Expect(snapshot.Playback.Playing&&desktop.Commands.SequenceEqual(new[]{SpotifyAction.Play})&&!snapshot.Can(SpotifyCommand.Next),"Spotify explicit play fallback and disabled next control");
+   snapshot=service.Refresh(SpotifyCommand.PlayPause,CancellationToken.None).GetAwaiter().GetResult();
+   Expect(!snapshot.Playback.Playing&&desktop.Commands.Last()==SpotifyAction.Pause,"Spotify explicit pause fallback");
+   service.Refresh(SpotifyCommand.Next,CancellationToken.None).GetAwaiter().GetResult();
+   Expect(desktop.Commands.Count==2,"Spotify disabled command is never dispatched");
+   provider.Items.Remove(desktop);
+   snapshot=service.Refresh(SpotifyCommand.PlayPause,CancellationToken.None).GetAwaiter().GetResult();
+   Expect(!snapshot.Available&&!snapshot.Can(SpotifyCommand.PlayPause)&&browser.Commands.Count==0,"Spotify closing never reroutes playback to another app");
+   foreach(bool classic in new[]{true,false}){
+    var frame=SpotifyFooterLayout.Frame(classic);var clock=SpotifyFooterLayout.Clock(classic);var info=SpotifyFooterLayout.Info(classic);
+    var prev=SpotifyFooterLayout.Control(classic,SpotifyCommand.Previous);var toggle=SpotifyFooterLayout.Control(classic,SpotifyCommand.PlayPause);var next=SpotifyFooterLayout.Control(classic,SpotifyCommand.Next);
+    Expect(frame.Contains(info)&&frame.Contains(prev)&&frame.Contains(toggle)&&frame.Contains(next)&&!prev.IntersectsWith(toggle)&&!toggle.IntersectsWith(next)&&frame.Right<clock.Left&&clock.Right<=1280&&frame.Bottom<=360,"Spotify footer fits beside the clock without overlapping on "+(classic?"top":"compact") + " navigation");
+    using(var img=new Bitmap(1280,360))using(var g=Graphics.FromImage(img))foreach(var cmd in new[]{SpotifyCommand.Previous,SpotifyCommand.PlayPause,SpotifyCommand.Next})SpotifyGlyph.Draw(g,SpotifyFooterLayout.Control(classic,cmd),cmd,true,Color.White);
+   }
+   // Non-invasive probe of the inbox API; CI normally has no desktop Spotify session.
+   using(var deadline=new CancellationTokenSource(2000)){
+    var probe=Task.Run(()=>new SpotifyMediaService(new WindowsSpotifyProvider()).Refresh(null,deadline.Token));
+    Expect(probe.Wait(4000),"Windows media-session read-only probe completes within its deadline");
+    Console.WriteLine("Spotify Windows media-session probe: "+(probe.Result.Available?"Spotify present":probe.Result.Notice));
+   }
+  }
   static void CheckNavigationDock(){
    Settings legacy=Store.Json().Deserialize<Settings>("{}");
    Expect(legacy.NavigationPosition==DashboardDock.Top&&!legacy.NavigationHidden,"existing settings migrate to the original visible top navigation");
@@ -1054,24 +1111,24 @@ namespace AeroGuide {
     try{ReleaseUpdater.VerifyInstaller(path,version,size+1,digest);throw new Exception("Wrong size accepted");}catch(InvalidDataException){Expect(true,"wrong MSI size rejected");}
     return 0;
    }
-   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.21/AeroGuide_v5.5.21_Windows_x64.msi";
-   Version current=new Version("5.5.20");
-   var release=ReleaseUpdater.Parse(Fixture("v5.5.21",validDigest,url),current);
-   Expect(release!=null&&release.Tag=="v5.5.21"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
-   Expect(ReleaseUpdater.Parse(Fixture("v5.5.20",validDigest,url),current)==null,"same version ignored");
+   string validDigest="sha256:"+new string('a',64),url="https://github.com/AeronationTV/AeroGuide/releases/download/v5.5.22/AeroGuide_v5.5.22_Windows_x64.msi";
+   Version current=new Version("5.5.21");
+   var release=ReleaseUpdater.Parse(Fixture("v5.5.22",validDigest,url),current);
+   Expect(release!=null&&release.Tag=="v5.5.22"&&release.Size==120000&&release.Digest==new string('a',64),"valid stable update");
+   Expect(ReleaseUpdater.Parse(Fixture("v5.5.21",validDigest,url),current)==null,"same version ignored");
    Expect(ReleaseUpdater.Parse(Fixture("v5.3.9",validDigest,url),current)==null,"downgrade ignored");
-   Reject(Fixture("v5.5.21",validDigest,url,prerelease:true),"prerelease rejected");
-   Reject(Fixture("v5.5.21",validDigest,url,draft:true),"draft rejected");
-   Reject(Fixture("v5.5.21","",url),"missing digest rejected");
-   Reject(Fixture("v5.5.21",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
-   Reject(Fixture("v5.5.21",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
-   Reject(Fixture("v5.5.21",validDigest,url+"?extra=1"),"asset URL query rejected");
-   Reject(Fixture("v5.5.21",validDigest,url,state:"new"),"incomplete asset rejected");
-   Reject(Fixture("v5.5.21",validDigest,url,size:40000000),"oversize asset rejected");
-   Reject(Fixture("v5.5.21",validDigest,url,duplicate:true),"duplicate asset refused");
-   Reject(Fixture("v5.5.21",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
+   Reject(Fixture("v5.5.22",validDigest,url,prerelease:true),"prerelease rejected");
+   Reject(Fixture("v5.5.22",validDigest,url,draft:true),"draft rejected");
+   Reject(Fixture("v5.5.22","",url),"missing digest rejected");
+   Reject(Fixture("v5.5.22",validDigest,"https://example.com/AeroGuide.exe"),"external mirror rejected");
+   Reject(Fixture("v5.5.22",validDigest,url.Replace("AeronationTV","OtherOwner")),"other repo rejected");
+   Reject(Fixture("v5.5.22",validDigest,url+"?extra=1"),"asset URL query rejected");
+   Reject(Fixture("v5.5.22",validDigest,url,state:"new"),"incomplete asset rejected");
+   Reject(Fixture("v5.5.22",validDigest,url,size:40000000),"oversize asset rejected");
+   Reject(Fixture("v5.5.22",validDigest,url,duplicate:true),"duplicate asset refused");
+   Reject(Fixture("v5.5.22",validDigest,url.Replace(".msi",".exe")),"executable URL rejected");
    Expect(release.Url==url,"canonical official MSI link");
-   Reject(Fixture("v5.5.21",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
+   Reject(Fixture("v5.5.22",validDigest,url.Replace(".msi",".zip")),"portable archive URL rejected");
    Expect(ReleaseUpdater.IsDownloadHost(new Uri("https://release-assets.githubusercontent.com/test")),"official release CDN allowed");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("https://github.com.evil.example/test")),"lookalike CDN rejected");
    Expect(!ReleaseUpdater.IsDownloadHost(new Uri("http://github.com/test")),"non-HTTPS download rejected");
@@ -1098,6 +1155,7 @@ namespace AeroGuide {
    CheckOwnedCatalog();
    CheckCompactPanels();
    CheckNavigationDock();
+   CheckSpotifyWidget();
    CheckStoreViewport();
    CheckWidgetsShortcut();
    return 0;
