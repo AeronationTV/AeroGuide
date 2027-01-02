@@ -54,10 +54,13 @@ if (!(Test-Path $runtime)) {
 }
 if (!$runtime -or !(Test-Path $runtime)) { throw 'Windows Runtime projection reference not found' }
 $references += "/r:$($winmd.FullName)", "/r:$runtime"
-$facades = Join-Path $frameworkDir 'Facades'
-if (Test-Path $facades) {
-  foreach ($facade in (Get-ChildItem -LiteralPath $facades -Filter '*.dll' -File)) { $references += "/r:$($facade.FullName)" }
-}
+# WinRT metadata uses portable System.Runtime interfaces/attributes.
+$referenceRoot = Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies\Microsoft\Framework\.NETFramework'
+$facades = @((Join-Path $referenceRoot 'v4.8\Facades'), (Join-Path $referenceRoot 'v4.8.1\Facades'), (Join-Path $frameworkDir 'Facades')) |
+  Where-Object { Test-Path (Join-Path $_ 'System.Runtime.dll') } | Select-Object -First 1
+if (!$facades) { throw '.NET Framework reference-assembly facades not found' }
+Write-Host "Using .NET Framework facades: $facades"
+foreach ($facade in (Get-ChildItem -LiteralPath $facades -Filter '*.dll' -File)) { $references += "/r:$($facade.FullName)" }
 $spotifyMedia = Join-Path $root 'src\SpotifyMedia.cs'
 $core = Join-Path $root 'src\AeroGuide.cs'
 $localStats = Join-Path $root 'src\SteamLocalAchievements.cs'
